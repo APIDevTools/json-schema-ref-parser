@@ -1,15 +1,23 @@
 import $Ref from "./ref.js";
 import Pointer from "./pointer.js";
-import parse from "./parse.js";
+import parse, { getFileInfo } from "./parse.js";
 import { resolveReferencePath } from "./resolve-external/reference-path.js";
 import resolveExternalWithMatcher from "./resolve-external/with-matcher.js";
 import * as url from "./util/url.js";
 import { isHandledError } from "./util/errors.js";
 import { getSchemaBasePath, getSchemaIdMode } from "./util/schema-resources.js";
+import { all, filter } from "./util/plugins.js";
 import type $Refs from "./refs.js";
 import type { ParserOptions } from "./options.js";
 import type { JSONSchema } from "./types/index.js";
 import type $RefParser from "./index.js";
+
+interface DeferredRef<S extends object = JSONSchema> {
+  $ref: S;
+  path: string;
+  scopeBase: string;
+  dynamicIdScope: boolean;
+}
 
 /**
  * Crawls the JSON schema, finds all external JSON references, and resolves their values.
@@ -46,6 +54,7 @@ function resolveExternal<S extends object = JSONSchema, O extends ParserOptions<
       ? getSchemaBasePath(parser.$refs._root$Ref.path!, parser.schema, parser.$refs._root$Ref.legacyIdScope)
       : parser.$refs._root$Ref.path!;
     // console.log('Resolving $ref pointers in %s', parser.$refs._root$Ref.path);
+    const deferred: DeferredRef<S>[] = [];
     const promises = crawl(
       parser.schema,
       parser.$refs._root$Ref.path + "#",
@@ -54,8 +63,31 @@ function resolveExternal<S extends object = JSONSchema, O extends ParserOptions<
       parser.$refs._root$Ref.legacyIdScope,
       parser.$refs,
       options,
+      deferred,
     );
-    return Promise.all(promises);
+    return Promise.all(promises).then(async () => {
+      if (deferred.length === 0) {
+        return;
+      }
+      // A canonical $id only becomes known once its containing document is
+      // parsed. Retry refs that had no resolver after every document that
+      // could have registered that identifier has finished loading.
+      const retry = deferred.splice(0);
+      await Promise.all(
+        retry.map((entry) =>
+          resolve$Ref<S, O>(
+            entry.$ref,
+            entry.path,
+            entry.scopeBase,
+            entry.dynamicIdScope,
+            parser.$refs,
+            options,
+            [],
+            false,
+          ),
+        ),
+      );
+    });
   } catch (e) {
     return Promise.reject(e);
   }
@@ -85,6 +117,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
   legacyIdScope: boolean,
   $refs: $Refs<S, O>,
   options: O,
+  deferred: DeferredRef<S>[],
   seen?: Map<object, Set<string>>,
   external?: boolean,
   parents = new Set<object>(),
@@ -107,7 +140,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
     parents.add(obj);
     const currentScopeBase = scopeBase;
     if ($Ref.isExternal$Ref(obj)) {
-      promises.push(resolve$Ref<S, O>(obj, path, currentScopeBase, dynamicIdScope, $refs, options));
+      promises.push(resolve$Ref<S, O>(obj, path, currentScopeBase, dynamicIdScope, $refs, options, deferred));
     }
 
     const keys = Object.keys(obj) as string[];
@@ -128,6 +161,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
           childLegacyIdScope,
           $refs,
           options,
+          deferred,
           seen,
           external,
           parents,
@@ -159,6 +193,8 @@ async function resolve$Ref<S extends object = JSONSchema, O extends ParserOption
   dynamicIdScope: boolean,
   $refs: $Refs<S, O>,
   options: O,
+  deferred: DeferredRef<S>[],
+  allowDefer = true,
 ) {
   const shouldResolveOnCwd = options.dereference?.externalReferenceResolution === "root";
   const resolutionBase = shouldResolveOnCwd ? url.cwd() : dynamicIdScope ? scopeBase : path;
@@ -187,6 +223,15 @@ async function resolve$Ref<S extends object = JSONSchema, O extends ParserOption
     if (typeof reference === "string") {
       parseTarget.reference = reference;
     }
+
+    // A canonical $id is registered by the document that declares it. If no
+    // resolver can read this URI, defer it until all other documents have had
+    // a chance to register their aliases.
+    if (allowDefer && filter(all(options.resolve), "canRead", getFileInfo(parseTarget), undefined, $refs).length === 0) {
+      deferred.push({ $ref, path, scopeBase, dynamicIdScope });
+      return;
+    }
+
     const result = await parse(parseTarget, $refs, options);
 
     // Crawl the parsed value
@@ -205,6 +250,7 @@ async function resolve$Ref<S extends object = JSONSchema, O extends ParserOption
       parsedLegacyIdScope,
       $refs,
       options,
+      deferred,
       new Map(),
       true,
     );
