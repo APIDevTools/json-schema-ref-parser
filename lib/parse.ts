@@ -12,10 +12,41 @@ import type $Refs from "./refs.js";
 import type { ParserOptions } from "./options.js";
 import type { FileInfo, JSONSchema } from "./types/index.js";
 
-interface ParseTarget {
+export interface ParseTarget {
   url: string;
   reference?: string;
   baseUrl?: string;
+}
+
+/**
+ * Builds the file information passed to resolvers and parsers, stripping the
+ * URL fragment from the document URL.
+ */
+export function getFileInfo(target: string | ParseTarget): FileInfo {
+  let path = typeof target === "string" ? target : target.url;
+  const baseUrl = typeof target === "string" ? undefined : target.baseUrl;
+  let reference = typeof target === "string" ? undefined : target.reference;
+
+  const hashIndex = path.indexOf("#");
+  let hash = "";
+  if (hashIndex >= 0) {
+    hash = path.substring(hashIndex);
+    path = path.substring(0, hashIndex);
+  }
+  if (reference) {
+    const referenceHashIndex = reference.indexOf("#");
+    if (referenceHashIndex >= 0) {
+      reference = reference.substring(0, referenceHashIndex);
+    }
+  }
+
+  return {
+    url: path,
+    hash,
+    extension: url.getExtension(path),
+    ...(reference !== undefined ? { reference } : {}),
+    ...(baseUrl !== undefined ? { baseUrl } : {}),
+  } as FileInfo;
 }
 
 /**
@@ -26,37 +57,11 @@ async function parse<S extends object = JSONSchema, O extends ParserOptions<S> =
   $refs: $Refs<S, O>,
   options: O,
 ) {
-  let path = typeof target === "string" ? target : target.url;
-  const baseUrl = typeof target === "string" ? undefined : target.baseUrl;
-  let reference = typeof target === "string" ? undefined : target.reference;
-
-  // Remove the URL fragment, if any
-  const hashIndex = path.indexOf("#");
-  let hash = "";
-  if (hashIndex >= 0) {
-    hash = path.substring(hashIndex);
-    // Remove the URL fragment, if any
-    path = path.substring(0, hashIndex);
-  }
-  if (reference) {
-    const referenceHashIndex = reference.indexOf("#");
-    if (referenceHashIndex >= 0) {
-      reference = reference.substring(0, referenceHashIndex);
-    }
-  }
+  const file = getFileInfo(target);
 
   // Add a new $Ref for this file, even though we don't have the value yet.
   // This ensures that we don't simultaneously read & parse the same file multiple times
-  const $ref = $refs._add(path);
-
-  // This "file object" will be passed to all resolvers and parsers.
-  const file = {
-    url: path,
-    hash,
-    extension: url.getExtension(path),
-    ...(reference !== undefined ? { reference } : {}),
-    ...(baseUrl !== undefined ? { baseUrl } : {}),
-  } as FileInfo;
+  const $ref = $refs._add(file.url);
 
   // Read the file and then parse the data
   try {
