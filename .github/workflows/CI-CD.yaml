@@ -27,7 +27,7 @@ jobs:
         node:
           - 22
           - lts/*
-          - "26.13.1"
+          - "26.15.0"
 
     steps:
       - name: Checkout source
@@ -40,7 +40,7 @@ jobs:
           node-version-file: false
 
       - name: Install Node ${{ matrix.node }}
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: pnpm
@@ -90,9 +90,9 @@ jobs:
           node-version-file: false
 
       - name: Install Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.13.1"
+          node-version: "26.15.0"
           cache: pnpm
 
       - name: Install dependencies
@@ -140,9 +140,9 @@ jobs:
           install: false
           node-version-file: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.13.1"
+          node-version: "26.15.0"
           registry-url: https://registry.npmjs.org
           cache: pnpm
 

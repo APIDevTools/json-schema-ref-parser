@@ -72,20 +72,20 @@
     "@types/json-schema": "^7.0.15"
   },
   "dependencies": {
-    "js-yaml": "^5.5.0"
+    "js-yaml": "^5.6.0"
   },
   "devDependencies": {
     "@types/json-schema": "^7.0.15",
-    "@types/node": "^26.6.7",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@types/node": "^26.6.12",
+    "@vitest/coverage-v8": "^5.1.2",
     "cross-env": "^10.1.0",
-    "jsdom": "^31.0.1",
-    "oxfmt": "^0.80.0",
-    "oxlint": "^1.95.0",
-    "rimraf": "^6.1.4",
-    "semantic-release": "^26.0.1",
+    "jsdom": "^31.3.0",
+    "oxfmt": "^0.83.0",
+    "oxlint": "^1.98.0",
+    "rimraf": "^6.1.5",
+    "semantic-release": "^26.0.2",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   },
   "release": {
     "branches": [
@@ -98,5 +98,5 @@
       "@semantic-release/github"
     ]
   },
-  "packageManager": "pnpm@12.23.0"
+  "packageManager": "pnpm@12.29.0"
 }
