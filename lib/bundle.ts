@@ -46,6 +46,7 @@ interface TargetOrigin {
 interface CrawlContext {
   targetOrigin?: TargetOrigin;
   seen: Set<object>;
+  isInRoot: (value: unknown) => boolean;
   mergedTargets: Map<string, ReferenceLocation>;
   overlappingRefs: WeakSet<object>;
 }
@@ -69,7 +70,12 @@ function bundle<S extends object = JSONSchema, O extends ParserOptions<S> = Pars
   // Build an inventory of all $ref pointers in the JSON Schema
   const inventory: InventoryEntry[] = [];
   const embeddedResourcePaths = new Set([url.stripHash(parser.$refs._root$Ref.path!), url.stripHash(rootScopeBase)]);
-  const context: CrawlContext = { seen: new Set(), mergedTargets: new Map(), overlappingRefs: new WeakSet() };
+  const context: CrawlContext = {
+    seen: new Set(),
+    isInRoot: createObjectLookup(parser.schema),
+    mergedTargets: new Map(),
+    overlappingRefs: new WeakSet(),
+  };
   crawl<S, O>(
     parser,
     "schema",
@@ -299,8 +305,10 @@ function inventory$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
   const file = url.stripHash(pointer.path);
   const hash = url.getHash(pointer.path);
   const alias = $refs._aliases[file];
-  const aliasIsInRootSchema = Boolean(alias && containsObject($refs._root$Ref.value, pointer.$ref.value));
-  const external = file !== $refs._root$Ref.path && !embeddedResourcePaths.has(file) && !aliasIsInRootSchema;
+  const external =
+    file !== $refs._root$Ref.path &&
+    !embeddedResourcePaths.has(file) &&
+    !(alias && context.isInRoot(pointer.$ref.value));
   const nestedResource = Boolean(alias) && pointer.$ref.value !== $refs._root$Ref.value;
   const targetResourceId = getSchemaId(pointer.$ref.value, pointer.$ref.legacyIdScope);
   const targetResourceBase = alias
@@ -748,7 +756,7 @@ function remap<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
         // The previous $ref overrides this key with its own sibling, so the path beneath
         // it no longer holds the target's value. Inline the value here instead.
         inline(entry);
-        if (containsObject(entry.value, entry.parent)) {
+        if (createObjectLookup(entry.value)(entry.parent)) {
           recursiveEntries.push(entry);
         }
       } else {
@@ -977,15 +985,21 @@ function finalizeReferences(
   const trackedRefs = new Set([...inventory.map((entry) => entry.$ref), ...generatedRefs.keys()]);
   const references: { value: any; resource: Resource }[] = [];
   const resourceRoots = new Map<object, object | undefined>();
-  const parents = new Set<object>();
-  const isExcludedPath = options.excludedPathMatcher || (() => false);
-  const visited =
+  const isExcludedPath =
     !options.excludedPathMatcher || options.excludedPathMatcher === defaultBundleExcludedPathMatcher
-      ? new Map<object, Set<string>>()
-      : undefined;
+      ? undefined
+      : options.excludedPathMatcher;
+  // With one resource and no path matcher, resourceRoots itself records every
+  // visited object. Only nested resources or a matcher need the path to each occurrence.
+  const trackPaths = dynamicIdScope || !!isExcludedPath;
+  const parents = trackPaths ? new Set<object>() : undefined;
+  const visited = dynamicIdScope && !isExcludedPath ? new Map<object, Set<string>>() : undefined;
 
   function visit(value: any, path: string, scopeBase: string, legacyId: boolean, resource: Resource) {
-    if (!value || typeof value !== "object" || ArrayBuffer.isView(value) || parents.has(value)) {
+    if (!value || typeof value !== "object" || ArrayBuffer.isView(value)) {
+      return;
+    }
+    if (parents ? parents.has(value) : resourceRoots.has(value)) {
       return;
     }
     legacyId = getSchemaIdMode(value, legacyId);
@@ -1010,7 +1024,7 @@ function finalizeReferences(
         visited.set(value, new Set([context]));
       }
     }
-    parents.add(value);
+    parents?.add(value);
     if (!resourceRoots.has(value)) {
       resourceRoots.set(value, resource.value);
     } else if (resourceRoots.get(value) !== resource.value) {
@@ -1020,20 +1034,19 @@ function finalizeReferences(
       references.push({ value, resource });
     }
     for (const key of Object.keys(value)) {
-      const childPath = Pointer.join(path, key);
-      const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      if (descriptor?.get && isExcludedPath(childPath, undefined)) {
+      const childPath = trackPaths ? Pointer.join(path, key) : path;
+      if (isExcludedPath && Object.getOwnPropertyDescriptor(value, key)?.get && isExcludedPath(childPath, undefined)) {
         continue;
       }
       const child = value[key];
-      if (!isExcludedPath(childPath, child)) {
+      if (!isExcludedPath?.(childPath, child)) {
         visit(child, childPath, scopeBase, legacyId, resource);
       }
     }
-    parents.delete(value);
+    parents?.delete(value);
   }
 
-  if (!isExcludedPath("#", schema)) {
+  if (!isExcludedPath?.("#", schema)) {
     visit(schema, "#", rootScopeBase, legacyIdScope, { value: schema, path: "#" });
   }
 
@@ -1213,25 +1226,39 @@ function hasSchemaIdentifier(value: unknown, legacyIdScope = false): boolean {
   return getSchemaId(value, legacyIdScope) !== undefined;
 }
 
-function containsObject(root: unknown, target: unknown): boolean {
-  if (!target || typeof target !== "object") {
-    return false;
+/**
+ * Index objects on demand, stopping at the requested identity so a lookup
+ * doesn't evaluate getters beyond it. Subsequent aliases resume the same walk.
+ */
+function createObjectLookup(root: unknown) {
+  const seen = new Set<object>();
+  let sought: object;
+  function* visit(value: unknown): Generator<void> {
+    if (!value || typeof value !== "object" || seen.has(value)) {
+      return;
+    }
+    seen.add(value);
+    if (value === sought) {
+      yield;
+    }
+    if (!ArrayBuffer.isView(value)) {
+      for (const key of Object.keys(value)) {
+        yield* visit((value as Record<string, unknown>)[key]);
+      }
+    }
   }
 
-  const seen = new Set<object>();
-  const visit = (value: unknown): boolean => {
-    if (value === target) {
-      return true;
-    }
-    if (!value || typeof value !== "object" || ArrayBuffer.isView(value) || seen.has(value)) {
+  const objects = visit(root);
+  return (target: unknown) => {
+    if (!target || typeof target !== "object") {
       return false;
     }
-
-    seen.add(value);
-    return Object.keys(value).some((key) => visit((value as Record<string, unknown>)[key]));
+    if (seen.has(target)) {
+      return true;
+    }
+    sought = target;
+    return !objects.next().done;
   };
-
-  return visit(root);
 }
 
 export default bundle;

@@ -47,44 +47,55 @@ export function registerSchemaResources<S extends object = JSONSchema, O extends
     return;
   }
 
-  const seen = new Map<object, Set<string>>();
-  // Object cycles must still terminate when a relative identifier keeps changing the scope.
-  const parents = new Set<object>();
-
-  const visit = (node: unknown, scopeBase: string, inheritedLegacyId: boolean, sourcePath: string) => {
-    if (!node || typeof node !== "object" || ArrayBuffer.isView(node) || parents.has(node)) {
-      return;
+  walkSchema(value, basePath, dynamicIdScope, (node, sourcePath, scopeBase, legacyId, parentBase) => {
+    if (scopeBase !== parentBase) {
+      $refs._addAlias(scopeBase, node as S, pathType, dynamicIdScope, legacyId, sourcePath);
     }
-
-    const legacyId = getSchemaIdMode(node, inheritedLegacyId);
-    const nextScopeBase = getSchemaBasePath(scopeBase, node, legacyId);
-    const scopeKey = `${legacyId}:${nextScopeBase}`;
-    const scopes = seen.get(node);
-    if (scopes?.has(scopeKey)) {
-      return;
-    }
-    if (scopes) {
-      scopes.add(scopeKey);
-    } else {
-      seen.set(node, new Set([scopeKey]));
-    }
-    parents.add(node);
-
-    if (nextScopeBase !== scopeBase) {
-      $refs._addAlias(nextScopeBase, node as S, pathType, dynamicIdScope, legacyId, sourcePath);
-    }
-
-    for (const key of Object.keys(node)) {
-      visit((node as Record<string, unknown>)[key], nextScopeBase, legacyId, joinPointer(sourcePath, key));
-    }
-    parents.delete(node);
-  };
-
-  visit(value, basePath, false, basePath + "#");
+  });
 }
 
-function joinPointer(path: string, key: string) {
-  return path + "/" + key.replace(/%/g, "%25").replace(/~/g, "~0").replace(/\//g, "~1");
+/** Visit each object once per URI scope, keeping its physical path for resolvers and errors. */
+export function walkSchema(
+  value: unknown,
+  basePath: string,
+  dynamicIdScope: boolean,
+  onObject: (node: object, path: string, scopeBase: string, legacyId: boolean, parentBase: string) => void,
+) {
+  const seenByScope = new Map<string, Set<object>>();
+  // A relative $id can change the scope on every turn around an object cycle.
+  const parents = dynamicIdScope ? new Set<object>() : undefined;
+
+  function visit(node: object, path: string, parentBase: string, inheritedLegacyId: boolean) {
+    if (parents?.has(node)) {
+      return;
+    }
+    const legacyId = dynamicIdScope && getSchemaIdMode(node, inheritedLegacyId);
+    const scopeBase = dynamicIdScope ? getSchemaBasePath(parentBase, node, legacyId) : parentBase;
+    const scopeKey = dynamicIdScope ? `${legacyId}:${scopeBase}` : scopeBase;
+    let seen = seenByScope.get(scopeKey);
+    if (!seen) {
+      seen = new Set();
+      seenByScope.set(scopeKey, seen);
+    }
+    if (seen.has(node)) {
+      return;
+    }
+    seen.add(node);
+    parents?.add(node);
+    onObject(node, path, scopeBase, legacyId, parentBase);
+
+    for (const key of Object.keys(node)) {
+      const child = (node as Record<string, unknown>)[key];
+      if (child && typeof child === "object" && !ArrayBuffer.isView(child)) {
+        visit(child, path + "/" + url.encodePointerToken(key), scopeBase, legacyId);
+      }
+    }
+    parents?.delete(node);
+  }
+
+  if (value && typeof value === "object" && !ArrayBuffer.isView(value)) {
+    visit(value, basePath + "#", basePath, false);
+  }
 }
 
 export function getSchemaId(value: unknown, inheritedLegacyId = false): string | undefined {

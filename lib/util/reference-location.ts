@@ -1,4 +1,5 @@
 import { getSchemaBasePath, getSchemaIdMode } from "./schema-resources.js";
+import { encodePointerToken } from "./url.js";
 
 /** The original URI scope of one value, independent of where a merge places it. */
 export interface ReferenceLocation {
@@ -32,10 +33,7 @@ export function locateChild(owner: object, parent: ReferenceLocation, key: strin
     parent.dynamicIdScope && isObject(value) && !ArrayBuffer.isView(value)
       ? getSchemaBasePath(parent.scopeBase, value, legacyIdScope)
       : parent.scopeBase;
-  const path =
-    (parent.path.includes("#") ? parent.path : parent.path + "#") +
-    "/" +
-    key.replace(/%/g, "%25").replace(/~/g, "~0").replace(/\//g, "~1");
+  const path = (parent.path.includes("#") ? parent.path : parent.path + "#") + "/" + encodePointerToken(key);
 
   return { value, path, scopeBase, dynamicIdScope: parent.dynamicIdScope, legacyIdScope };
 }

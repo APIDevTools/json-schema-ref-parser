@@ -30,6 +30,32 @@ async function relocate(schema: unknown) {
 }
 
 describe("bundling resource-relative references", () => {
+  it("uses the draft of the inlined root when locating nested resources", async () => {
+    const bundled = await $RefParser.bundle(
+      rootUrl,
+      { $id: rootUrl, $ref: "mem://other/index.json" },
+      {
+        resolve: resolverFor({
+          "mem://other/index.json": {
+            $schema: "http://json-schema.org/draft-04/schema#",
+            definitions: {
+              inner: {
+                id: "nested.json",
+                properties: { a: { $ref: "child.json" }, b: { $ref: "child.json" } },
+              },
+            },
+          },
+          "mem://other/child.json": payload,
+        }),
+      },
+    );
+
+    expect(bundled.definitions.inner.properties.b.$ref).toBe("#/properties/a");
+    const { a, b } = (await relocate(bundled)).definitions.inner.properties;
+    expect(a).toEqual(payload);
+    expect(b).toBe(a);
+  });
+
   for (const optimizeInternalRefs of [true, false]) {
     describe(`optimizeInternalRefs: ${optimizeInternalRefs}`, () => {
       it("preserves a deeply shared schema while remapping references", async () => {

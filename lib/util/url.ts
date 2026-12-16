@@ -41,12 +41,18 @@ export function resolve(from: string, to: string) {
 }
 
 function normalizePathSeparators(value: string): string {
+  if (typeof value === "string" && !value.includes("\\")) {
+    return value;
+  }
   // Backslashes in the query or fragment are data, not Windows path separators.
   const pathEnd = value.search(/[?#]/);
   return pathEnd < 0 ? convertPathToPosix(value) : convertPathToPosix(value.slice(0, pathEnd)) + value.slice(pathEnd);
 }
 
 export function safeDecodeURIComponent(value: string): string {
+  if (!value.includes("%")) {
+    return value;
+  }
   try {
     return decodeURIComponent(value);
   } catch {
@@ -58,6 +64,11 @@ export function safeDecodeURIComponent(value: string): string {
       return value;
     }
   }
+}
+
+/** Escape a JSON Pointer token, including literal percent signs that would otherwise be URI-decoded. */
+export function encodePointerToken(token: string): string {
+  return /[%~/]/.test(token) ? token.replace(/%/g, "%25").replace(/~/g, "~0").replace(/\//g, "~1") : token;
 }
 
 /**

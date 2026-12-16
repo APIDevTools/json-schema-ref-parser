@@ -1,11 +1,10 @@
 import $Ref from "./ref.js";
-import Pointer from "./pointer.js";
 import parse from "./parse.js";
 import { resolveReferencePath } from "./resolve-external/reference-path.js";
 import resolveExternalWithMatcher from "./resolve-external/with-matcher.js";
 import * as url from "./util/url.js";
 import { isHandledError } from "./util/errors.js";
-import { getSchemaBasePath, getSchemaIdMode } from "./util/schema-resources.js";
+import { walkSchema } from "./util/schema-resources.js";
 import type $Refs from "./refs.js";
 import type { ParserOptions } from "./options.js";
 import type { JSONSchema } from "./types/index.js";
@@ -42,182 +41,63 @@ function resolveExternal<S extends object = JSONSchema, O extends ParserOptions<
   }
 
   try {
-    const rootScopeBase = parser.$refs._root$Ref.dynamicIdScope
-      ? getSchemaBasePath(parser.$refs._root$Ref.path!, parser.schema, parser.$refs._root$Ref.legacyIdScope)
-      : parser.$refs._root$Ref.path!;
-    // console.log('Resolving $ref pointers in %s', parser.$refs._root$Ref.path);
-    const promises = crawl(
-      parser.schema,
-      parser.$refs._root$Ref.path + "#",
-      rootScopeBase,
-      parser.$refs._root$Ref.dynamicIdScope,
-      parser.$refs._root$Ref.legacyIdScope,
-      parser.$refs,
-      options,
-    );
-    return Promise.all(promises);
+    const root = parser.$refs._root$Ref;
+    return crawl(parser.schema, root.path!, root.dynamicIdScope, parser.$refs, options);
   } catch (e) {
     return Promise.reject(e);
   }
 }
 
-/**
- * Recursively crawls the given value, and resolves any external JSON references.
- *
- * @param obj - The value to crawl. If it's not an object or array, it will be ignored.
- * @param path - The full path of `obj`, possibly with a JSON Pointer in the hash
- * @param {boolean} external - Whether `obj` was found in an external document.
- * @param $refs
- * @param options
- * @param seen - Internal.
- *
- * @returns
- * Returns an array of promises. There will be one promise for each JSON reference in `obj`.
- * If `obj` does not contain any JSON references, then the array will be empty.
- * If any of the JSON references point to files that contain additional JSON references,
- * then the corresponding promise will internally reference an array of promises.
- */
-function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-  obj: string | boolean | Buffer | S | undefined | null,
+/** Start all external loads in one document and wait for their descendants. */
+function crawl<S extends object, O extends ParserOptions<S>>(
+  value: unknown,
   path: string,
-  scopeBase: string,
   dynamicIdScope: boolean,
-  legacyIdScope: boolean,
   $refs: $Refs<S, O>,
   options: O,
-  seen?: Map<object, Set<string>>,
-  external?: boolean,
-  parents = new Set<object>(),
-) {
-  seen ||= new Map();
-  let promises: any = [];
-
-  if (obj && typeof obj === "object" && !ArrayBuffer.isView(obj) && !parents.has(obj)) {
-    // Shared values can resolve differently in another resource; only active ancestors form object cycles.
-    const scopeKey = `${legacyIdScope}:${scopeBase}`;
-    const scopes = seen.get(obj);
-    if (scopes?.has(scopeKey)) {
-      return promises;
+): Promise<unknown[]> {
+  const loads: Promise<unknown>[] = [];
+  walkSchema(value, path, dynamicIdScope, (node, sourcePath, scopeBase) => {
+    if (!$Ref.isExternal$Ref(node)) {
+      return;
     }
-    if (scopes) {
-      scopes.add(scopeKey);
-    } else {
-      seen.set(obj, new Set([scopeKey]));
+    try {
+      const reference = (node as JSONSchema).$ref!;
+      const fromRoot = options.dereference?.externalReferenceResolution === "root";
+      const baseUrl = fromRoot ? url.cwd() : dynamicIdScope ? scopeBase : sourcePath;
+      // Check access at every occurrence, including cache hits. parse() registers
+      // each new document before its first await, so only that load needs a promise.
+      const target = resolveReferencePath(baseUrl, reference, sourcePath, $refs, options);
+      if (target && !$refs._get$Ref(url.stripHash(target))) {
+        loads.push(loadDocument({ url: target, baseUrl, reference }, sourcePath, $refs, options));
+      }
+    } catch (err) {
+      // Keep errors in traversal order alongside the other pending loads.
+      loads.push(Promise.reject(err));
     }
-    parents.add(obj);
-    const currentScopeBase = scopeBase;
-    if ($Ref.isExternal$Ref(obj)) {
-      promises.push(resolve$Ref<S, O>(obj, path, currentScopeBase, dynamicIdScope, $refs, options));
-    }
-
-    const keys = Object.keys(obj) as string[];
-    for (const key of keys) {
-      const keyPath = Pointer.join(path, key);
-      const value = obj[key as keyof typeof obj] as string | S | Buffer | undefined;
-      const childLegacyIdScope = getSchemaIdMode(value, legacyIdScope);
-      const childScopeBase =
-        dynamicIdScope && value && typeof value === "object" && !ArrayBuffer.isView(value)
-          ? getSchemaBasePath(currentScopeBase, value, childLegacyIdScope)
-          : currentScopeBase;
-      promises = promises.concat(
-        crawl(
-          value,
-          keyPath,
-          childScopeBase,
-          dynamicIdScope,
-          childLegacyIdScope,
-          $refs,
-          options,
-          seen,
-          external,
-          parents,
-        ),
-      );
-    }
-    parents.delete(obj);
-  }
-
-  return promises;
+  });
+  return Promise.all(loads);
 }
 
-/**
- * Resolves the given JSON Reference, and then crawls the resulting value.
- *
- * @param $ref - The JSON Reference to resolve
- * @param path - The full path of `$ref`, possibly with a JSON Pointer in the hash
- * @param $refs
- * @param options
- *
- * @returns
- * The promise resolves once all JSON references in the object have been resolved,
- * including nested references that are contained in externally-referenced files.
- */
-async function resolve$Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-  $ref: S,
-  path: string,
-  scopeBase: string,
-  dynamicIdScope: boolean,
+async function loadDocument<S extends object, O extends ParserOptions<S>>(
+  target: { url: string; baseUrl: string; reference: string },
+  sourcePath: string,
   $refs: $Refs<S, O>,
   options: O,
 ) {
-  const shouldResolveOnCwd = options.dereference?.externalReferenceResolution === "root";
-  const resolutionBase = shouldResolveOnCwd ? url.cwd() : dynamicIdScope ? scopeBase : path;
-  const resolvedPath = resolveReferencePath(resolutionBase, ($ref as JSONSchema).$ref!, path, $refs, options);
-  if (!resolvedPath) {
-    return;
-  }
-  const withoutHash = url.stripHash(resolvedPath);
-
-  // $ref.$ref = url.relative($refs._root$Ref.path, resolvedPath);
-
-  // Do we already have this $ref?
-  const ref = $refs._get$Ref(withoutHash);
-  if (ref) {
-    // We've already parsed this $ref, so use the existing value
-    return Promise.resolve(ref.value);
-  }
-
-  // Parse the $referenced file/url
+  const withoutHash = url.stripHash(target.url);
   try {
-    const reference = ($ref as JSONSchema).$ref;
-    const parseTarget: { url: string; baseUrl: string; reference?: string } = {
-      url: resolvedPath,
-      baseUrl: resolutionBase,
-    };
-    if (typeof reference === "string") {
-      parseTarget.reference = reference;
-    }
-    const result = await parse(parseTarget, $refs, options);
-
-    // Crawl the parsed value
-    // console.log('Resolving $ref pointers in %s', withoutHash);
+    const result = await parse(target, $refs, options);
     const parsedRef = $refs._get$Ref(withoutHash);
-    const parsedDynamicIdScope = parsedRef?.dynamicIdScope ?? false;
-    const parsedLegacyIdScope = parsedRef?.legacyIdScope ?? false;
-    const parsedScopeBase = parsedDynamicIdScope
-      ? getSchemaBasePath(withoutHash, result, parsedLegacyIdScope)
-      : withoutHash;
-    const promises = crawl(
-      result,
-      withoutHash + "#",
-      parsedScopeBase,
-      parsedDynamicIdScope,
-      parsedLegacyIdScope,
-      $refs,
-      options,
-      new Map(),
-      true,
-    );
-
-    return Promise.all(promises);
+    return crawl(result, withoutHash, parsedRef?.dynamicIdScope ?? false, $refs, options);
   } catch (err) {
     if (!options?.continueOnError || !isHandledError(err)) {
       throw err;
     }
 
     if ($refs._$refs[withoutHash]) {
-      err.source = decodeURI(url.stripHash(path));
-      err.path = url.safePointerToPath(url.getHash(path));
+      err.source = decodeURI(url.stripHash(sourcePath));
+      err.path = url.safePointerToPath(url.getHash(sourcePath));
     }
 
     return [];

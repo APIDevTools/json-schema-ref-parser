@@ -15,8 +15,6 @@ import type { JSONSchema4Type, JSONSchema6Type, JSONSchema7Type } from "json-sch
 
 export const nullSymbol = Symbol("null");
 
-const slashes = /\//g;
-const tildes = /~/g;
 const escapedSlash = /~1/g;
 const escapedTilde = /~0/g;
 const unsafeSetTokens = new Set(["__proto__", "constructor", "prototype"]);
@@ -222,22 +220,11 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
       this.setLocation(locateChild(this.$ref.$refs, this.location!, token, this.value));
     }
 
-    // Resolve the final value
-    const finalResolutionBase = this.location?.dynamicIdScope ? this.scopeBase : this.location?.path || this.path;
-    if (resolveFinalReference) {
-      const finalRefPath = this.value?.$ref ? url.resolve(finalResolutionBase, this.value.$ref) : undefined;
-      const canonicalPathFromRoot =
-        typeof pathFromRoot === "string" ? url.resolve(this.$ref.$refs._root$Ref.path!, pathFromRoot) : pathFromRoot;
-
-      if (
-        $Ref.isAllowed$Ref(this.value, options) &&
-        finalRefPath === canonicalPathFromRoot &&
-        finalRefPath !== this.path
-      ) {
-        this.chainCircular = true;
-      } else if (!this.value || finalRefPath) {
-        resolveIf$Ref(this, options, pathFromRoot, visitedRefPaths);
-      }
+    if (resolveFinalReference && this.value?.$ref) {
+      // Validate the target URL even when following external refs is disabled.
+      // Reuse it for the first hop, including the circular reference checks.
+      const target = resolvePointerTarget(this);
+      resolveIf$Ref(this, options, pathFromRoot, visitedRefPaths, target);
     }
 
     return this;
@@ -335,19 +322,17 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
       return [];
     }
 
-    // Split into an array
-    const split = pointer.split("/");
-
-    // Decode each part, according to RFC 6901
-    for (let i = 0; i < split.length; i++) {
-      split[i] = split[i].replace(escapedSlash, "/").replace(escapedTilde, "~");
-    }
-
-    if (split[0] !== "") {
+    if (pointer[0] !== "/") {
       throw new InvalidPointerError(pointer, originalPath === undefined ? path : originalPath);
     }
 
-    return split.slice(1);
+    const tokens = pointer.slice(1).split("/");
+    if (pointer.includes("~")) {
+      for (let i = 0; i < tokens.length; i++) {
+        tokens[i] = tokens[i].replace(escapedSlash, "/").replace(escapedTilde, "~");
+      }
+    }
+    return tokens;
   }
 
   /**
@@ -363,14 +348,11 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
       base += "#";
     }
 
-    // Append each token to the base path
-    tokens = Array.isArray(tokens) ? tokens : [tokens];
-    for (let i = 0; i < tokens.length; i++) {
-      const token = tokens[i];
-      // Encode the token, according to RFC 6901
-      // Escape literal percent signs so URI decoding cannot reinterpret a key
-      // such as "%41". Keep URI-safe characters like "$" readable.
-      base += "/" + token.replace(/%/g, "%25").replace(tildes, "~0").replace(slashes, "~1");
+    if (typeof tokens === "string") {
+      return base + "/" + url.encodePointerToken(tokens);
+    }
+    for (const token of tokens) {
+      base += "/" + url.encodePointerToken(token);
     }
 
     return base;
@@ -383,6 +365,11 @@ function safelyDecodeURI(value: string) {
   } catch {
     return value;
   }
+}
+
+function resolvePointerTarget<S extends object, O extends ParserOptions<S>>(pointer: Pointer<S, O>) {
+  const base = pointer.location?.dynamicIdScope ? pointer.scopeBase : pointer.location?.path || pointer.path;
+  return url.resolve(base, pointer.value.$ref);
 }
 
 /**
@@ -401,6 +388,7 @@ function resolveIf$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
   options: O | undefined,
   pathFromRoot?: string,
   visitedRefPaths = new Set<string>(),
+  firstRefPath?: string,
 ) {
   let pathChanged = false;
   let currentPathFromRoot = pathFromRoot;
@@ -413,10 +401,8 @@ function resolveIf$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
       const extended = $Ref.isExtended$Ref(pointer.value);
       const sourceValue = pointer.value;
       const parentPath = pointer.path;
-      const resolutionBase = pointer.location?.dynamicIdScope
-        ? pointer.scopeBase
-        : pointer.location?.path || pointer.path;
-      const $refPath = url.resolve(resolutionBase, pointer.value.$ref);
+      const $refPath = firstRefPath ?? resolvePointerTarget(pointer);
+      firstRefPath = undefined;
 
       if ($refPath === pointer.path && !isRootPath(currentPathFromRoot)) {
         // The value is a reference to itself, so there's nothing to do.

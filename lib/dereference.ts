@@ -135,7 +135,6 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
         for (const key of Object.keys(obj)) {
           checkDereferenceTimeout<S, O>(startTime, options);
 
-          const keyPath = Pointer.join(path, key);
           const keyPathFromRoot = Pointer.join(pathFromRoot, key);
           const descriptor = Object.getOwnPropertyDescriptor(obj, key);
           if (descriptor?.get && isExcludedPath(keyPathFromRoot, undefined)) {
@@ -228,7 +227,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
                 obj[key] = dereferenced.value;
               }
             } else {
-              circular = foundCircularReference(keyPath, $refs, options);
+              circular = foundCircularReference(Pointer.join(path, key), $refs, options);
             }
           }
 
