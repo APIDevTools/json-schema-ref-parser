@@ -130,7 +130,7 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
 
       const result = await promise;
 
-      if (typeof result === "boolean" || (result !== null && typeof result === "object" && !Buffer.isBuffer(result))) {
+      if (typeof result === "boolean" || (result !== null && typeof result === "object" && !isBuffer(result))) {
         this.schema = result;
         return maybe(args.callback, Promise.resolve(this.schema!));
       } else if (args.options.continueOnError) {
@@ -459,6 +459,10 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
   }
 }
 export default $RefParser;
+
+function isBuffer(value: unknown): value is Buffer {
+  return typeof Buffer !== "undefined" && Buffer.isBuffer(value);
+}
 
 function rejectNormalizationError<T>(args: IArguments, err: unknown): Promise<T> | void {
   const callback = args[args.length - 1];

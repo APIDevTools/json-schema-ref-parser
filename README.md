@@ -105,6 +105,10 @@ as [Webpack](https://webpack.js.org/), [Rollup](https://rollupjs.org/), [Parcel]
 or [Browserify](http://browserify.org/). Some bundlers may require a bit of configuration, such as
 setting `browser: true` in [rollup-plugin-resolve](https://github.com/rollup/rollup-plugin-node-resolve).
 
+You can pass a schema object with only internal `$ref` pointers to `parse()`, `resolve()`, `bundle()`, or
+`dereference()` without a `Buffer` polyfill. The built-in HTTP resolver still needs a `Buffer` polyfill
+to load a root schema or an external reference from a URL.
+
 #### Webpack 5
 
 Webpack 5 has dropped the default export of node core modules in favour of polyfills, you'll need to set them up
