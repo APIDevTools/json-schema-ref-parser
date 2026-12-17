@@ -1,4 +1,4 @@
-import { describe, it } from "vitest";
+import { describe, it, vi } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
@@ -88,6 +88,16 @@ describe("Object sources (instead of file paths)", () => {
     if (!isWindows) {
       expect(parser.$refs.paths()).to.have.same.members(expectedPaths);
       expect(parser.$refs.values()).to.have.keys(expectedPaths);
+    }
+  });
+
+  it("should dereference an object when there is no global Buffer", async () => {
+    vi.stubGlobal("Buffer", undefined);
+    try {
+      const schema = await $RefParser.dereference(helper.cloneDeep(internalRefsParsedSchema));
+      expect(schema).to.deep.equal(internalRefsDereferencedSchema);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

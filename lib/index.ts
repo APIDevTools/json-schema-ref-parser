@@ -130,7 +130,10 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
 
       const result = await promise;
 
-      if (typeof result === "boolean" || (result !== null && typeof result === "object" && !Buffer.isBuffer(result))) {
+      if (
+        typeof result === "boolean" ||
+        (result !== null && typeof result === "object" && !ArrayBuffer.isView(result))
+      ) {
         this.schema = result;
         return maybe(args.callback, Promise.resolve(this.schema!));
       } else if (args.options.continueOnError) {
