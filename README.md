@@ -124,6 +124,8 @@ config.plugins.push(
 );
 ```
 
+The `Buffer` polyfill is only needed if your schema has `$ref`s to external files or URLs.
+
 ## API Documentation
 
 Full API documentation is available [right here](https://apidevtools.com/json-schema-ref-parser/docs/)
