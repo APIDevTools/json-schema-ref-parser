@@ -27,7 +27,7 @@ jobs:
         node:
           - 22
           - lts/*
-          - "26.15.0"
+          - "26.15.1"
 
     steps:
       - name: Checkout source
@@ -92,7 +92,7 @@ jobs:
       - name: Install Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.15.0"
+          node-version: "26.15.1"
           cache: pnpm
 
       - name: Install dependencies
@@ -142,7 +142,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "26.15.0"
+          node-version: "26.15.1"
           registry-url: https://registry.npmjs.org
           cache: pnpm
 
