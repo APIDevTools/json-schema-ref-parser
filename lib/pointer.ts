@@ -3,9 +3,10 @@ import type { ParserOptions } from "./options.js";
 import $Ref from "./ref.js";
 import * as url from "./util/url.js";
 import { JSONParserError, InvalidPointerError, MissingPointerError, isHandledError } from "./util/errors.js";
-import { getSchemaBasePath, getSchemaIdMode } from "./util/schema-resources.js";
+import { getSchemaBasePath, getSchemaIdMode, type LegacyIdScope } from "./util/schema-resources.js";
 import {
   getReferenceLocation,
+  getScalarSource,
   locateChild,
   locateMergedValue,
   type ReferenceLocation,
@@ -49,8 +50,8 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
    */
   scopeBase: string;
 
-  /** Whether the current schema scope uses draft-04's legacy `id` keyword. */
-  legacyIdScope: boolean;
+  /** The current schema scope's inherited legacy identifier rules, if any. */
+  legacyIdScope: LegacyIdScope;
 
   /** URI provenance of a value, including children assembled by extended references. */
   location?: ReferenceLocation;
@@ -122,7 +123,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
     this.value = unwrapOrThrow(obj);
     if (this.$ref.dynamicIdScope && !isAliasedResource(this.$ref)) {
       this.legacyIdScope = getSchemaIdMode(this.value, this.legacyIdScope);
-      this.scopeBase = getSchemaBasePath(this.scopeBase, this.value, this.legacyIdScope);
+      this.scopeBase = getSchemaBasePath(this.scopeBase, this.value);
     }
     this.setLocation(
       getReferenceLocation(this.$ref.$refs, this.value) || {
@@ -144,7 +145,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
       const wasCircular = this.circular;
       const wasChainCircular = this.chainCircular;
       const isExtendedRef = $Ref.isExtended$Ref(this.value);
-      if (resolveIf$Ref(this, options, pathFromRoot, visitedRefPaths)) {
+      if (resolveIf$Ref(this, options, tokens[i], pathFromRoot, visitedRefPaths)) {
         // The $ref path has changed, so append the remaining tokens to the path
         this.path = Pointer.join(this.path, tokens.slice(i));
       } else if (isExtendedRef) {
@@ -169,7 +170,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
       }
 
       if (
-        !Object.hasOwn(this.value, token) ||
+        !hasOwnToken(this.value, token) ||
         this.value[token] === undefined ||
         (this.value[token] === null && i === tokens.length - 1)
       ) {
@@ -177,7 +178,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
         let didFindSubstringSlashMatch = false;
         for (let j = tokens.length - 1; j > i; j--) {
           const joinedToken = tokens.slice(i, j + 1).join("/");
-          if (Object.hasOwn(this.value, joinedToken) && this.value[joinedToken] !== undefined) {
+          if (hasOwnToken(this.value, joinedToken) && this.value[joinedToken] !== undefined) {
             this.value = this.value[joinedToken];
             this.setLocation(locateChild(this.$ref.$refs, this.location!, joinedToken, this.value));
             i = j;
@@ -193,7 +194,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
         // If the token we're looking for ended up not containing any slashes but is
         // actually instead pointing to an existing `null` value then we should use that
         // `null` value.
-        if (Object.hasOwn(this.value, token) && this.value[token] === null) {
+        if (hasOwnToken(this.value, token) && this.value[token] === null) {
           // We use a `null` symbol for internal tracking to differentiate between a general `null`
           // value and our expected `null` value.
           this.value = nullSymbol;
@@ -212,7 +213,12 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
 
         throw new MissingPointerError(token, safelyDecodeURI(this.originalPath), targetRef, targetFound, parentPath);
       } else {
-        this.value = this.value[token];
+        const child = this.value[token];
+        const source =
+          options && i < tokens.length - 1 && (child === null || typeof child !== "object")
+            ? getScalarSource(options, this.value, token)
+            : undefined;
+        this.value = source ?? child;
       }
 
       this.chainCircular = wasChainCircular;
@@ -220,11 +226,11 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
       this.setLocation(locateChild(this.$ref.$refs, this.location!, token, this.value));
     }
 
-    if (resolveFinalReference && this.value?.$ref) {
+    if (resolveFinalReference && $Ref.is$Ref(this.value)) {
       // Validate the target URL even when following external refs is disabled.
       // Reuse it for the first hop, including the circular reference checks.
       const target = resolvePointerTarget(this);
-      resolveIf$Ref(this, options, pathFromRoot, visitedRefPaths, target);
+      resolveIf$Ref(this, options, undefined, pathFromRoot, visitedRefPaths, target);
     }
 
     return this;
@@ -256,7 +262,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
     this.value = unwrapOrThrow(obj);
     if (this.$ref.dynamicIdScope && !isAliasedResource(this.$ref)) {
       this.legacyIdScope = getSchemaIdMode(this.value, this.legacyIdScope);
-      this.scopeBase = getSchemaBasePath(this.scopeBase, this.value, this.legacyIdScope);
+      this.scopeBase = getSchemaBasePath(this.scopeBase, this.value);
     }
     this.setLocation(
       getReferenceLocation(this.$ref.$refs, this.value) || {
@@ -269,10 +275,9 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
     );
 
     for (let i = 0; i < tokens.length - 1; i++) {
-      resolveIf$Ref(this, options);
-
       token = tokens[i];
-      if (this.value && Object.hasOwn(this.value, token) && this.value[token] !== undefined) {
+      resolveIf$Ref(this, options, token);
+      if (this.value && hasOwnToken(this.value, token) && this.value[token] !== undefined) {
         // The token exists
         this.value = this.value[token];
       } else {
@@ -284,8 +289,8 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
     }
 
     // Set the value of the final token
-    resolveIf$Ref<S, O>(this, options);
     token = tokens[tokens.length - 1];
+    resolveIf$Ref<S, O>(this, options, token);
     setValue(this, token, value);
 
     // Return the updated object
@@ -380,12 +385,14 @@ function resolvePointerTarget<S extends object, O extends ParserOptions<S>>(poin
  *
  * @param pointer
  * @param options
+ * @param nextToken - The next property to traverse, or undefined at the final reference.
  * @param [pathFromRoot] - the path of place that initiated resolving
  * @returns - Returns `true` if the resolution path changed
  */
 function resolveIf$Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
   pointer: Pointer<S, O>,
   options: O | undefined,
+  nextToken: string | undefined,
   pathFromRoot?: string,
   visitedRefPaths = new Set<string>(),
   firstRefPath?: string,
@@ -451,6 +458,15 @@ function resolveIf$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
         if (pointer.chainCircular) {
           return pathChanged;
         }
+        // Primitives cannot absorb sibling keys. While walking e.g. a root
+        // $ref into its own boolean $defs, keep those keys in their original scope.
+        if (
+          nextToken !== undefined &&
+          (resolved.value === null || typeof resolved.value !== "object") &&
+          Object.hasOwn(sourceValue, nextToken)
+        ) {
+          return pathChanged;
+        }
         pointer.value = $Ref.dereference(sourceValue, resolved.value, options);
         pointer.setLocation(
           locateMergedValue(
@@ -487,6 +503,15 @@ function resolveIf$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
 }
 export default Pointer;
 
+function isArrayIndex(token: string) {
+  // RFC 6901 requires canonical decimal indices. JS treats 2^32 - 1 and above as ordinary properties.
+  return /^(?:0|[1-9]\d*)$/.test(token) && Number(token) < 2 ** 32 - 1;
+}
+
+export function hasOwnToken(value: object, token: string) {
+  return Object.hasOwn(value, token) && (!Array.isArray(value) || isArrayIndex(token));
+}
+
 /**
  * Sets the specified token value of the {@link Pointer#value}.
  *
@@ -499,17 +524,20 @@ export default Pointer;
  * @returns - Returns the assigned value
  */
 function setValue(pointer: Pointer, token: string, value: JSONSchema4Type | JSONSchema6Type | JSONSchema7Type) {
-  if (pointer.value && typeof pointer.value === "object") {
-    if (token === "-" && Array.isArray(pointer.value)) {
-      pointer.value.push(value);
-    } else {
-      pointer.value[token] = value;
-    }
-  } else {
+  if (!pointer.value || typeof pointer.value !== "object") {
     throw new JSONParserError(
       `Error assigning $ref pointer "${pointer.path}". \nCannot set "${token}" of a non-object.`,
     );
   }
+  if (Array.isArray(pointer.value)) {
+    if (token === "-") {
+      token = String(pointer.value.length);
+    }
+    if (!isArrayIndex(token)) {
+      throw new JSONParserError(`Error assigning $ref pointer "${pointer.path}". \nInvalid array index "${token}".`);
+    }
+  }
+  pointer.value[token] = value;
   return value;
 }
 

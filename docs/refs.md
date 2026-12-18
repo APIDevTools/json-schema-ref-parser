@@ -92,8 +92,10 @@ $refs.exists("schemas/places.yaml#/definitions/Metropolis"); // => false
 - **$ref** (_required_) - `string`<br>
   The JSON Reference path, optionally with a JSON Pointer in the hash
 
-- **Return Value:** `boolean`<br>
+- **Return Value:** Any JSON value<br>
   Gets the value at the given path in the schema. Throws an error if the path does not exist.
+
+Array elements use zero-based decimal indices such as `0` and `12`. Tokens such as `01`, `-1`, and `length` are valid object keys but invalid array indices. For these tokens on arrays, `exists()` returns `false` and `get()` throws.
 
 ```javascript
 let $refs = await $RefParser.resolve("my-schema.json");
@@ -110,7 +112,10 @@ let value = $refs.get("schemas/people/Bruce-Wayne.json#/properties/address");
 
 Sets the value at the given path in the schema. If the property, or any of its parents, don't exist, they will be created.
 
+Use `-` to append to an existing array. Other array tokens follow the same index rules as `get()`. An invalid index throws before the array is modified.
+
 ```javascript
 let $refs = await $RefParser.resolve("my-schema.json");
 $refs.set("schemas/people/Bruce-Wayne.json#/properties/favoriteColor/default", "black");
+$refs.set("#/required/-", "favoriteColor"); // Append to the existing required array
 ```

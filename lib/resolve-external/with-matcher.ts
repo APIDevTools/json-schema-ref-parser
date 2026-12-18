@@ -1,10 +1,10 @@
 import $Ref from "../ref.js";
-import Pointer from "../pointer.js";
+import Pointer, { hasOwnToken } from "../pointer.js";
 import parse from "../parse.js";
 import { resolveReferencePath } from "./reference-path.js";
 import * as url from "../util/url.js";
 import { isHandledError } from "../util/errors.js";
-import { getSchemaBasePath, getSchemaIdMode } from "../util/schema-resources.js";
+import { getSchemaBasePath, getSchemaIdMode, type LegacyIdScope } from "../util/schema-resources.js";
 import type $Refs from "../refs.js";
 import type { ExcludedPathMatcher, ParserOptions } from "../options.js";
 import type $RefParser from "../index.js";
@@ -15,7 +15,7 @@ interface LocatedValue {
   originPaths?: readonly string[];
   scopeBase: string;
   dynamicIdScope: boolean;
-  legacyIdScope: boolean;
+  legacyIdScope: LegacyIdScope;
   children?: Map<string, LocatedValue | DeferredChild>;
   referenceLocation?: LocatedValue;
   owner?: LocatedValue;
@@ -72,9 +72,7 @@ export default async function resolveExternalWithMatcher<S extends object, O ext
   unmatched: Map<string, string>,
 ) {
   const rootPath = parser.$refs._root$Ref.path!;
-  const rootScopeBase = parser.$refs._root$Ref.dynamicIdScope
-    ? getSchemaBasePath(rootPath, parser.schema, parser.$refs._root$Ref.legacyIdScope)
-    : rootPath;
+  const rootScopeBase = parser.$refs._root$Ref.dynamicIdScope ? getSchemaBasePath(rootPath, parser.schema) : rootPath;
   const context: ResolveContext<S, O> = {
     $refs: parser.$refs,
     options,
@@ -191,7 +189,7 @@ async function crawlChildren<S extends object, O extends ParserOptions<S>>(
   const value = occurrence.value as Record<string, unknown>;
   await Promise.all(
     Object.keys(value)
-      .filter((key) => key !== "$ref")
+      .filter((key) => key !== "$ref" || !$Ref.is$Ref(value))
       .map(async (key) => {
         const childPathFromRoot = Pointer.join(pathFromRoot, key);
         if (occurrence.children) {
@@ -370,7 +368,7 @@ async function completeExternalDocumentInventory<S extends object, O extends Par
       continue;
     }
 
-    const scopeBase = ref.dynamicIdScope ? getSchemaBasePath(ref.path!, ref.value, ref.legacyIdScope) : ref.path!;
+    const scopeBase = ref.dynamicIdScope ? getSchemaBasePath(ref.path!, ref.value) : ref.path!;
     await crawlPhysicalOccurrence(
       ref.value,
       ref.path! + "#",
@@ -392,7 +390,7 @@ async function crawlPhysicalOccurrence<S extends object, O extends ParserOptions
   path: string,
   scopeBase: string,
   dynamicIdScope: boolean,
-  legacyIdScope: boolean,
+  legacyIdScope: LegacyIdScope,
   activeObjects: ObjectChain | undefined,
   context: ResolveContext<S, O>,
 ) {
@@ -534,7 +532,7 @@ async function selectTarget<S extends object, O extends ParserOptions<S>>(
   const isAlias = context.$refs._aliases[documentPath] === ref;
   if (current.dynamicIdScope && !isAlias) {
     current.legacyIdScope = getSchemaIdMode(current.value, current.legacyIdScope);
-    current.scopeBase = getSchemaBasePath(current.scopeBase, current.value, current.legacyIdScope);
+    current.scopeBase = getSchemaBasePath(current.scopeBase, current.value);
   }
 
   let tokens: string[];
@@ -545,13 +543,13 @@ async function selectTarget<S extends object, O extends ParserOptions<S>>(
   }
 
   for (let index = 0; index < tokens.length; index++) {
-    const followed = await followIntermediateReferences(current, pathFromRoot, context, activeReferences);
+    const token = tokens[index];
+    const followed = await followIntermediateReferences(current, token, pathFromRoot, context, activeReferences);
     if (!followed || followed instanceof PendingAlias) {
       return followed;
     }
     current = followed;
 
-    const token = tokens[index];
     let child = locateChild(current, token);
     if (!child || child.value === undefined || (child.value === null && index === tokens.length - 1)) {
       child = undefined;
@@ -582,6 +580,7 @@ async function selectTarget<S extends object, O extends ParserOptions<S>>(
 
 async function followIntermediateReferences<S extends object, O extends ParserOptions<S>>(
   initial: LocatedValue,
+  nextToken: string,
   pathFromRoot: string,
   context: ResolveContext<S, O>,
   activeReferences: ReferenceChain | undefined,
@@ -632,6 +631,10 @@ async function followIntermediateReferences<S extends object, O extends ParserOp
       return target;
     }
 
+    // Match Pointer.resolve when the next token selects a sibling of a scalar reference.
+    if ((target.value === null || typeof target.value !== "object") && Object.hasOwn(reference, nextToken)) {
+      return current;
+    }
     current = mergeReferenceOccurrence(current, target, context.options.dereference?.mergeKeys ?? true);
     referenceChain = nextReferenceChain;
   }
@@ -755,7 +758,7 @@ function locateChild(parent: LocatedValue, key: string): LocatedValue | undefine
   }
 
   const value = parent.value;
-  if (value === null || (typeof value !== "object" && typeof value !== "function") || !(key in value)) {
+  if (value === null || (typeof value !== "object" && typeof value !== "function") || !hasOwnToken(value, key)) {
     return;
   }
 

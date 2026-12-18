@@ -1,7 +1,7 @@
 import $Ref from "./ref.js";
 import Pointer from "./pointer.js";
 import * as url from "./util/url.js";
-import { getSchemaBasePath } from "./util/schema-resources.js";
+import { getSchemaBasePath, type LegacyIdScope } from "./util/schema-resources.js";
 import type $Refs from "./refs.js";
 import {
   defaultDereferenceExcludedPathMatcher,
@@ -15,6 +15,7 @@ import {
   getReferenceLocation,
   locateChild,
   locateMergedValue,
+  rememberScalarSource,
   type ReferenceLocation,
 } from "./util/reference-location.js";
 
@@ -45,7 +46,7 @@ function dereference<S extends object = JSONSchema, O extends ParserOptions<S> =
 ) {
   const start = Date.now();
   const rootScopeBase = parser.$refs._root$Ref.dynamicIdScope
-    ? getSchemaBasePath(parser.$refs._root$Ref.path!, parser.schema, parser.$refs._root$Ref.legacyIdScope)
+    ? getSchemaBasePath(parser.$refs._root$Ref.path!, parser.schema)
     : parser.$refs._root$Ref.path!;
   const derefOptions = options.dereference ?? {};
   // A clone's exclusions depend on its location. Keep the original graph intact
@@ -103,7 +104,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
   path: string,
   scopeBase: string,
   dynamicIdScope: boolean,
-  legacyIdScope: boolean,
+  legacyIdScope: LegacyIdScope,
   pathFromRoot: string,
   parents: Set<any>,
   traversal: Traversal,
@@ -204,6 +205,9 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
               if (pending) {
                 pending.push({ parent: obj, key, value: assignedValue });
               } else {
+                if ((assignedValue === null || typeof assignedValue !== "object") && $Ref.isExtended$Ref(value)) {
+                  rememberScalarSource(options, obj, key, value);
+                }
                 if (derefOptions.cloneReferences && !circular && assignedValue && typeof assignedValue === "object") {
                   assignedValue = structuredClone(assignedValue);
                 }

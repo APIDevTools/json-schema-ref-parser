@@ -91,6 +91,8 @@ Bundles all referenced files/URLs into a single schema that only has _internal_ 
 
 This also eliminates the risk of [circular references](README.md#circular-refs), so the schema can be safely serialized using [`JSON.stringify()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON/stringify).
 
+When bundling schema resources, the parser can rewrite a relative identifier to keep it distinct after the file moves. For example, two files named `left/index.json` and `right/index.json` can each declare `$id: "index.json"`. The bundle keeps the directory in each identifier so references inside those files continue to select the correct resource.
+
 ```javascript
 let schema = await $RefParser.bundle("my-schema.yaml");
 console.log(schema.definitions.person); // => {$ref: "#/definitions/schemas~1people~1Bruce-Wayne.json"}
@@ -138,6 +140,8 @@ console.log(schema.definitions.person); // => {$ref: "schemas/people/Bruce-Wayne
 > This method is used internally by other methods, such as [`bundle`](#bundleschema-options-callback) and [`dereference`](#dereferenceschema-options-callback). You probably won't need to call this method yourself.
 
 Resolves all JSON references (`$ref` pointers) in the given JSON Schema file. If it references any other files/URLs, then they will be downloaded and resolved as well. This method **does not** dereference anything. It simply gives you a [`$Refs`](refs.md) object, which is a map of all the resolved references and their values.
+
+In schemas declaring draft-04, draft-06, or draft-07, an `id` (draft-04) or `$id` (draft-06 and draft-07) next to a nested `$ref` does not change its base URI. In draft 2019-09 and 2020-12, a sibling `$id` sets the base URI. For compatibility, the parser honors the document's root identifier in all these drafts.
 
 ```javascript
 let $refs = await $RefParser.resolve("my-schema.yaml");

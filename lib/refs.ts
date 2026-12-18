@@ -4,6 +4,7 @@ import type { JSONSchema4Type, JSONSchema6Type, JSONSchema7Type } from "json-sch
 import type { ParserOptions } from "./options.js";
 import convertPathToPosix from "./util/convert-path-to-posix.js";
 import type { JSONSchema } from "./index.js";
+import type { LegacyIdScope } from "./util/schema-resources.js";
 
 interface $RefsMap<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>> {
   [url: string]: $Ref<S, O>;
@@ -136,7 +137,7 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
     value: S,
     pathType?: string | unknown,
     dynamicIdScope = false,
-    legacyIdScope = false,
+    legacyIdScope: LegacyIdScope = false,
     sourcePath?: string,
   ) {
     const withoutHash = url.stripHash(path);

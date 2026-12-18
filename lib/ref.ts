@@ -5,6 +5,7 @@ import { safePointerToPath, stripHash, getHash } from "./util/url.js";
 import type $Refs from "./refs.js";
 import type { ParserOptions } from "./options.js";
 import type { JSONSchema } from "./index.js";
+import type { LegacyIdScope } from "./util/schema-resources.js";
 import type { JSONSchema4Type, JSONSchema6Type, JSONSchema7Type } from "json-schema";
 
 export type $RefError = JSONParserError | ResolverError | ParserError | MissingPointerError;
@@ -55,8 +56,8 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
    */
   dynamicIdScope = false;
 
-  /** Whether this resource uses draft-04's legacy `id` keyword. */
-  legacyIdScope = false;
+  /** The resource's inherited legacy identifier rules, if any. */
+  legacyIdScope: LegacyIdScope = false;
 
   /**
    * List of all errors. Undefined if no errors.

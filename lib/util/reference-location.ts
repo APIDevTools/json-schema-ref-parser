@@ -1,4 +1,4 @@
-import { getSchemaBasePath, getSchemaIdMode } from "./schema-resources.js";
+import { getSchemaBasePath, getSchemaIdMode, type LegacyIdScope } from "./schema-resources.js";
 import { encodePointerToken } from "./url.js";
 
 /** The original URI scope of one value, independent of where a merge places it. */
@@ -7,12 +7,34 @@ export interface ReferenceLocation {
   path: string;
   scopeBase: string;
   dynamicIdScope: boolean;
-  legacyIdScope: boolean;
+  legacyIdScope: LegacyIdScope;
   child?: (key: string, value: unknown) => ReferenceLocation;
 }
 
 // Metadata belongs to a parser's reference registry, never to the user's schema.
 const mergedLocations = new WeakMap<object, WeakMap<object, ReferenceLocation>>();
+
+// Replacing a reference with a primitive removes all of its siblings. Keep
+// their source for other pointers until this dereference operation finishes.
+const scalarSources = new WeakMap<object, WeakMap<object, Map<string, object>>>();
+
+export function rememberScalarSource(options: object, parent: object, key: string, source: object) {
+  let parents = scalarSources.get(options);
+  if (!parents) {
+    parents = new WeakMap();
+    scalarSources.set(options, parents);
+  }
+  let sources = parents.get(parent);
+  if (!sources) {
+    sources = new Map();
+    parents.set(parent, sources);
+  }
+  sources.set(key, source);
+}
+
+export function getScalarSource(options: object, parent: object, key: string) {
+  return scalarSources.get(options)?.get(parent)?.get(key);
+}
 
 export function getReferenceLocation(owner: object, value: unknown): ReferenceLocation | undefined {
   return isObject(value) ? mergedLocations.get(owner)?.get(value) : undefined;
