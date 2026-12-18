@@ -34,22 +34,11 @@
     "url": "https://jonlu.ca",
     "email": "apis@jonlu.ca"
   },
-  "contributors": [
+  "maintainers": [
     {
-      "name": "Boris Cherny",
-      "email": "boris@performancejs.com"
-    },
-    {
-      "name": "Phil Sturgeon",
-      "email": "phil@apisyouwonthate.com"
-    },
-    {
-      "name": "Jakub Rożek",
-      "email": "jakub@stoplight.io"
-    },
-    {
-      "name": "James Messinger",
-      "url": "https://jamesmessinger.com"
+      "name": "JonLuca DeCaro",
+      "url": "https://jonlu.ca",
+      "email": "apis@jonlu.ca"
     }
   ],
   "homepage": "https://apidevtools.com/json-schema-ref-parser/",
