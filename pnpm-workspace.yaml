@@ -1,3 +1,5 @@
 minimumReleaseAgeExclude:
   - "@oxfmt/*"
   - "@oxlint/*"
+  - "typescript@7.1.2"
+  - "@typescript/typescript-*@7.1.2"
