@@ -1,4 +1,5 @@
-import { assert, describe, expect, it } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
+import * as platform from "../../../lib/util/is-windows.js";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
@@ -12,6 +13,21 @@ describe("Schema with invalid pointers", () => {
     } catch (err) {
       assert.instanceOf(err, InvalidPointerError);
       expect(err.message).to.contain('Invalid $ref pointer "f". Pointers must begin with "#/"');
+    }
+  });
+
+  it("preserves the encoded document URL in grouped errors on Windows", async () => {
+    const windows = vi.spyOn(platform, "isWindows").mockReturnValue(true);
+    const url = "https://example.com/schemas/a%23b.json";
+    try {
+      await expect(
+        $RefParser.dereference(url, { invalid: { $ref: `${url}#not-a-pointer` } }, { continueOnError: true }),
+      ).rejects.toMatchObject({
+        name: "JSONParserErrorGroup",
+        message: `1 error occurred while reading '${url}'`,
+      });
+    } finally {
+      windows.mockRestore();
     }
   });
 

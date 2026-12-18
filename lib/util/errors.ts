@@ -1,4 +1,4 @@
-import { getHash, stripHash, toFileSystemPath } from "./url.js";
+import { getHash, isFileSystemPath, stripHash, toFileSystemPath } from "./url.js";
 import type $RefParser from "../index.js";
 import type { ParserOptions } from "../index.js";
 import type { JSONSchema } from "../index.js";
@@ -87,6 +87,21 @@ export class JSONParserError extends Error {
   }
 }
 
+function formatSource(path: string) {
+  if (isFileSystemPath(path)) {
+    return toFileSystemPath(path);
+  }
+
+  // Keep URLs readable without changing separators or decoding reserved
+  // characters such as %23 into fragment delimiters.
+  try {
+    return decodeURI(path);
+  } catch {
+    // A malformed escape must not mask the original parser errors.
+    return path;
+  }
+}
+
 export class JSONParserErrorGroup<
   S extends object = JSONSchema,
   O extends ParserOptions<S> = ParserOptions<S>,
@@ -101,9 +116,8 @@ export class JSONParserErrorGroup<
 
     this.files = parser;
     this.name = "JSONParserErrorGroup";
-    this.message = `${this.errors.length} error${
-      this.errors.length > 1 ? "s" : ""
-    } occurred while reading '${toFileSystemPath(parser.$refs._getRoot().path)}'`;
+    const source = formatSource(parser.$refs._getRoot().path);
+    this.message = `${this.errors.length} error${this.errors.length > 1 ? "s" : ""} occurred while reading '${source}'`;
   }
   toJSON = toJSON.bind(this);
 
