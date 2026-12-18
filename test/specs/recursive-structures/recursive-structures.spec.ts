@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import $RefParser from "../../../lib/index.js";
+import type { DereferencedFixture } from "../../utils/dereferenced-fixture.js";
 
 describe("Recursive data structure schemas", () => {
   describe("linked list schema", () => {
@@ -17,17 +18,17 @@ describe("Recursive data structure schemas", () => {
           required: ["value"],
         },
       },
-    };
+    } as const;
 
     it("should detect circular reference", async () => {
       const parser = new $RefParser();
-      const result = await parser.dereference(structuredClone(schema));
+      await parser.dereference(structuredClone(schema));
       expect(parser.$refs.circular).to.equal(true);
     });
 
     it("should handle circular: ignore", async () => {
       const parser = new $RefParser();
-      const result = await parser.dereference(structuredClone(schema), {
+      await parser.dereference(structuredClone(schema), {
         dereference: { circular: "ignore" },
       });
       expect(parser.$refs.circular).to.equal(true);
@@ -35,15 +36,11 @@ describe("Recursive data structure schemas", () => {
 
     it("should throw with circular: false", async () => {
       const parser = new $RefParser();
-      try {
-        await parser.dereference(structuredClone(schema), {
-          dereference: { circular: false },
-        });
-        expect.fail("should have thrown");
-      } catch (err: any) {
-        expect(err).to.be.instanceOf(ReferenceError);
-        expect(err.message).to.contain("Circular");
-      }
+      const result = parser.dereference(structuredClone(schema), {
+        dereference: { circular: false },
+      });
+      await expect(result).rejects.toBeInstanceOf(ReferenceError);
+      await expect(result).rejects.toThrow("Circular");
     });
   });
 
@@ -77,15 +74,15 @@ describe("Recursive data structure schemas", () => {
           },
         },
       },
-    };
+    } as const;
 
     it("should dereference tree with circular refs and non-circular leaf refs", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
       expect(parser.$refs.circular).to.equal(true);
 
       // Non-circular Metadata ref should still be fully resolved
-      const metadata = (result as any).definitions.FSNode.properties.metadata;
+      const metadata = result.definitions.FSNode.properties.metadata;
       expect(metadata.type).to.equal("object");
       expect(metadata.properties.createdAt).to.deep.equal({ type: "string", format: "date-time" });
     });
@@ -127,20 +124,20 @@ describe("Recursive data structure schemas", () => {
           },
         },
       },
-    };
+    } as const;
 
     it("should handle mutual circular references (User <-> Post)", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
       expect(parser.$refs.circular).to.equal(true);
 
       // User should be dereferenced
-      const user = (result as any).definitions.User;
+      const user = result.definitions.User;
       expect(user.type).to.equal("object");
       expect(user.properties.id).to.deep.equal({ type: "string" });
 
       // Post should be dereferenced
-      const post = (result as any).definitions.Post;
+      const post = result.definitions.Post;
       expect(post.type).to.equal("object");
       expect(post.properties.content).to.deep.equal({ type: "string" });
     });
@@ -198,19 +195,19 @@ describe("Recursive data structure schemas", () => {
           },
         },
       },
-    };
+    } as const;
 
     it("should handle AST-like recursive oneOf patterns", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
       expect(parser.$refs.circular).to.equal(true);
 
       // Literal should be fully dereferenced (no circular refs)
-      const literal = (result as any).definitions.Literal;
+      const literal = result.definitions.Literal;
       expect(literal.properties.value).to.deep.equal({ type: "number" });
 
       // BinaryOp left/right should reference Expression (circular)
-      const binaryOp = (result as any).definitions.BinaryOp;
+      const binaryOp = result.definitions.BinaryOp;
       expect(binaryOp.properties.operator.enum).to.deep.equal(["+", "-", "*", "/"]);
     });
 
@@ -255,17 +252,17 @@ describe("Recursive data structure schemas", () => {
           },
         },
       },
-    };
+    } as const;
 
     it("should handle bidirectional circular refs (Comment <-> Author)", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
       expect(parser.$refs.circular).to.equal(true);
 
-      const comment = (result as any).definitions.Comment;
+      const comment = result.definitions.Comment;
       expect(comment.properties.id).to.deep.equal({ type: "string" });
 
-      const author = (result as any).definitions.Author;
+      const author = result.definitions.Author;
       expect(author.properties.name).to.deep.equal({ type: "string" });
     });
   });

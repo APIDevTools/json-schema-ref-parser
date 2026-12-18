@@ -1,3 +1,21 @@
+interface Person {
+  title: string;
+  type: string;
+  properties: { name: { type: string }; spouse: Person | null };
+}
+
+interface Parent {
+  title: string;
+  type: string;
+  properties: { name: { type: string }; children: { type: string; items: Child | null } };
+}
+
+interface Child {
+  title: string;
+  type: string;
+  properties: { name: { type: string }; parents: { type: string; items: Parent | null } };
+}
+
 const dereferencedSchema = {
   definitions: {
     pet: {
@@ -23,7 +41,7 @@ const dereferencedSchema = {
       title: "person",
       type: "object",
       properties: {
-        spouse: null,
+        spouse: null as Person | null,
         name: {
           type: "string",
         },
@@ -37,7 +55,7 @@ const dereferencedSchema = {
           type: "string",
         },
         children: {
-          items: null,
+          items: null as Child | null,
           type: "array",
         },
       },
@@ -47,7 +65,7 @@ const dereferencedSchema = {
       type: "object",
       properties: {
         parents: {
-          items: null,
+          items: null as Parent | null,
           type: "array",
         },
         name: {
@@ -58,11 +76,8 @@ const dereferencedSchema = {
   },
 };
 
-// @ts-expect-error TS(2322): Type '{ title: string; type: string; properties: {... Remove this comment to see the full error message
 dereferencedSchema.definitions.person.properties.spouse = dereferencedSchema.definitions.person;
-// @ts-expect-error TS(2322): Type '{ title: string; type: string; properties: {... Remove this comment to see the full error message
 dereferencedSchema.definitions.parent.properties.children.items = dereferencedSchema.definitions.child;
-// @ts-expect-error TS(2322): Type '{ title: string; type: string; properties: {... Remove this comment to see the full error message
 dereferencedSchema.definitions.child.properties.parents.items = dereferencedSchema.definitions.parent;
 
 export default dereferencedSchema;

@@ -1,10 +1,28 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 
 const rootUrl = "mem://schemas/root.json";
 const relocatedUrl = "mem://relocated/bundle.json";
 const draft2020 = "https://json-schema.org/draft/2020-12/schema";
 const payload = { type: "object", properties: { name: { type: "string" } } };
+
+interface Ref {
+  $ref: string;
+}
+
+interface Resource<P> {
+  $id: string;
+  properties: P;
+}
+
+interface SearchDocument<P, Siblings = unknown> {
+  properties: { search: Resource<P> } & Siblings;
+}
+
+interface PayloadPair<T = typeof payload> {
+  test1: typeof payload;
+  test2: T;
+}
 
 function resolverFor(documents: Record<string, unknown>) {
   return {
@@ -23,15 +41,18 @@ function resolverFor(documents: Record<string, unknown>) {
   };
 }
 
-async function relocate(schema: unknown) {
-  return $RefParser.dereference(relocatedUrl, JSON.parse(JSON.stringify(schema)), {
+async function relocate<T extends object>(schema: unknown) {
+  return $RefParser.dereference<T>(relocatedUrl, JSON.parse(JSON.stringify(schema)), {
     resolve: resolverFor({}),
   });
 }
 
 describe("bundling resource-relative references", () => {
   it("uses the draft of the inlined root when locating nested resources", async () => {
-    const bundled = await $RefParser.bundle(
+    interface InnerDocument<T> {
+      definitions: { inner: { properties: { a: typeof payload; b: T } } };
+    }
+    const bundled = await $RefParser.bundle<InnerDocument<Ref>>(
       rootUrl,
       { $id: rootUrl, $ref: "mem://other/index.json" },
       {
@@ -51,7 +72,7 @@ describe("bundling resource-relative references", () => {
     );
 
     expect(bundled.definitions.inner.properties.b.$ref).toBe("#/properties/a");
-    const { a, b } = (await relocate(bundled)).definitions.inner.properties;
+    const { a, b } = (await relocate<InnerDocument<typeof payload>>(bundled)).definitions.inner.properties;
     expect(a).toEqual(payload);
     expect(b).toBe(a);
   });
@@ -59,11 +80,12 @@ describe("bundling resource-relative references", () => {
   for (const optimizeInternalRefs of [true, false]) {
     describe(`optimizeInternalRefs: ${optimizeInternalRefs}`, () => {
       it("preserves a deeply shared schema while remapping references", async () => {
-        let shared: any = { type: "string" };
+        type Shared = { type: string } | { properties: { left: Shared; right: Shared } };
+        let shared: Shared = { type: "string" };
         for (let depth = 0; depth < 26; depth++) {
           shared = { properties: { left: shared, right: shared } };
         }
-        const bundled = await $RefParser.bundle(
+        const bundled = await $RefParser.bundle<{ definitions: { b: Ref }; properties: { shared: Shared } }>(
           rootUrl,
           {
             $schema: draft2020,
@@ -77,12 +99,13 @@ describe("bundling resource-relative references", () => {
         );
         expect(bundled.definitions.b.$ref).toBe("#/definitions/a");
         expect(bundled.properties.shared).toBe(shared);
+        assert("properties" in shared);
         expect(shared.properties.left).toBe(shared.properties.right);
       });
 
       for (const pageRef of ["#/$defs/page", "resource.json#/$defs/page"]) {
         it(`keeps repeated refs portable without a root $id and preserves ${pageRef}`, async () => {
-          const bundled = await $RefParser.bundle(
+          const bundled = await $RefParser.bundle<SearchDocument<PayloadPair<Ref> & { page: Ref }>>(
             rootUrl,
             {
               $schema: draft2020,
@@ -110,7 +133,7 @@ describe("bundling resource-relative references", () => {
           expect(bundled.properties.search.properties.page.$ref).toBe(pageRef);
           expect(JSON.stringify(bundled)).not.toContain(rootUrl);
 
-          const dereferenced = await relocate(bundled);
+          const dereferenced = await relocate<SearchDocument<PayloadPair & { page: { type: string } }>>(bundled);
           const search = dereferenced.properties.search;
           expect(search.properties.test2).toEqual(payload);
           expect(search.properties.test2).toBe(search.properties.test1);
@@ -119,7 +142,7 @@ describe("bundling resource-relative references", () => {
       }
 
       it("uses the innermost resource root after relocating nested relative identifiers", async () => {
-        const bundled = await $RefParser.bundle(
+        const bundled = await $RefParser.bundle<SearchDocument<{ inner: Resource<PayloadPair<Ref>> }>>(
           rootUrl,
           { $schema: draft2020, properties: { search: { $ref: "source.json" } } },
           {
@@ -147,14 +170,14 @@ describe("bundling resource-relative references", () => {
         expect(inner.$id).toBe("inner/resource.json");
         expect(inner.properties.test2.$ref).toBe("#/properties/test1");
         expect(JSON.stringify(bundled)).not.toContain(rootUrl);
-        const dereferenced = await relocate(bundled);
+        const dereferenced = await relocate<SearchDocument<{ inner: Resource<PayloadPair> }>>(bundled);
         const restoredInner = dereferenced.properties.search.properties.inner;
         expect(restoredInner.properties.test2).toEqual(payload);
         expect(restoredInner.properties.test2).toBe(restoredInner.properties.test1);
       });
 
       it("preserves escaped tokens in resource-relative target paths", async () => {
-        const bundled = await $RefParser.bundle(
+        const bundled = await $RefParser.bundle<SearchDocument<{ repeat: Ref }>>(
           rootUrl,
           { $schema: draft2020, properties: { search: { $ref: "source.json" } } },
           {
@@ -176,7 +199,7 @@ describe("bundling resource-relative references", () => {
         );
 
         expect(bundled.properties.search.properties.repeat.$ref).toBe("#/properties/a~1b~0c/properties/name~1value~0");
-        const dereferenced = await relocate(bundled);
+        const dereferenced = await relocate<SearchDocument<{ repeat: { type: string } }>>(bundled);
         expect(dereferenced.properties.search.properties.repeat).toEqual({ type: "string" });
       });
 
@@ -206,13 +229,14 @@ describe("bundling resource-relative references", () => {
           },
         );
 
-        const dereferenced = await relocate(bundled);
+        const dereferenced =
+          await relocate<SearchDocument<PayloadPair<{ type: string }>, { test1: typeof payload }>>(bundled);
         expect(dereferenced.properties.search.properties.test2).toEqual({ type: "string" });
         expect(dereferenced.properties.test1.properties.name).toEqual({ type: "number" });
       });
 
       it("optimizes authored local pointers within their own resource", async () => {
-        const bundled = await $RefParser.bundle(
+        const bundled = await $RefParser.bundle<SearchDocument<{ b: Ref }>>(
           rootUrl,
           {
             $id: rootUrl,
@@ -235,14 +259,21 @@ describe("bundling resource-relative references", () => {
         expect(bundled.properties.search.properties.b.$ref).toBe(
           optimizeInternalRefs ? "#/$defs/own/properties/name" : "#/properties/a/properties/name",
         );
-        const dereferenced = await relocate(bundled);
+        const dereferenced =
+          await relocate<SearchDocument<{ b: { type: string } }, { a: Pick<typeof payload, "properties"> }>>(bundled);
         expect(dereferenced.properties.search.properties.b).toEqual({ type: "string" });
         expect(dereferenced.properties.a.properties.name).toEqual({ type: "number" });
       });
 
       it("keeps a shared ref valid in different resource scopes", async () => {
+        interface SharedDocument<T> {
+          $defs: {
+            a: Resource<{ a: typeof payload; repeat: T }>;
+            b: Resource<{ repeat: T }>;
+          };
+        }
         const shared = { $ref: "mem://schemas/payload.json" };
-        const bundled = await $RefParser.bundle(
+        const bundled = await $RefParser.bundle<SharedDocument<Ref>>(
           rootUrl,
           {
             $id: rootUrl,
@@ -262,7 +293,7 @@ describe("bundling resource-relative references", () => {
 
         expect(bundled.$defs.a.properties.repeat).toBe(bundled.$defs.b.properties.repeat);
         expect(bundled.$defs.a.properties.repeat.$ref).not.toMatch(/^#/);
-        const dereferenced = await relocate(bundled);
+        const dereferenced = await relocate<SharedDocument<typeof payload>>(bundled);
         expect(dereferenced.$defs.a.properties.repeat).toBe(dereferenced.$defs.a.properties.a);
         expect(dereferenced.$defs.b.properties.repeat).toBe(dereferenced.$defs.a.properties.a);
         expect(dereferenced.$defs.b.properties.repeat).toEqual(payload);
@@ -290,7 +321,10 @@ describe("bundling resource-relative references", () => {
         );
 
         expect(JSON.stringify(bundled)).not.toContain(rootUrl);
-        const dereferenced = await relocate(bundled);
+        interface Tree {
+          properties: { children: { items: Tree } };
+        }
+        const dereferenced = await relocate<SearchDocument<{ children: { maxItems: number; items: Tree } }>>(bundled);
         const children = dereferenced.properties.search.properties.children;
         expect(children.maxItems).toBe(1);
         expect(children.items.properties.children).not.toHaveProperty("maxItems");
@@ -318,9 +352,13 @@ describe("bundling resource-relative references", () => {
 
         // Generic JSON does not activate nested $id semantics on subsequent
         // reads, even when an external document used those semantics itself.
-        const dereferenced = await $RefParser.dereference(rootUrl, JSON.parse(JSON.stringify(bundled)), {
-          resolve: resolverFor({}),
-        });
+        const dereferenced = await $RefParser.dereference<SearchDocument<PayloadPair>>(
+          rootUrl,
+          JSON.parse(JSON.stringify(bundled)),
+          {
+            resolve: resolverFor({}),
+          },
+        );
         const search = dereferenced.properties.search;
         expect(search.properties.test2).toEqual(payload);
         expect(search.properties.test2).toBe(search.properties.test1);
@@ -353,10 +391,15 @@ describe("bundling resource-relative references", () => {
               },
             );
 
-            const dereferenced = await relocate(bundled);
-            const restored = nestedResource
-              ? dereferenced.definitions.resource.definitions.named
-              : dereferenced.definitions.named;
+            interface NamedDocument {
+              definitions: {
+                named: { id?: string; $id?: string; properties: Record<"a" | "b", { type: string }> };
+              };
+            }
+            const containingResource = nestedResource
+              ? (await relocate<{ definitions: { resource: NamedDocument } }>(bundled)).definitions.resource
+              : await relocate<NamedDocument>(bundled);
+            const restored = containingResource.definitions.named;
             expect(restored[identifier]).toBe("#foo");
             expect(restored.properties.b).toEqual({ type: "string" });
             expect(restored.properties.b).toBe(restored.properties.a);
@@ -366,7 +409,7 @@ describe("bundling resource-relative references", () => {
 
       for (const rootId of [undefined, rootUrl]) {
         it(`qualifies targets outside a nested resource ${rootId ? "with" : "without"} a root $id`, async () => {
-          const bundled = await $RefParser.bundle(
+          const bundled = await $RefParser.bundle<SearchDocument<Record<"test1" | "test2", Ref>>>(
             rootUrl,
             {
               $schema: draft2020,
@@ -392,7 +435,7 @@ describe("bundling resource-relative references", () => {
           );
           expect(search.properties.test2.$ref).toBe(search.properties.test1.$ref);
           if (rootId !== undefined) {
-            const dereferenced = await relocate(bundled);
+            const dereferenced = await relocate<SearchDocument<PayloadPair, { a: typeof payload }>>(bundled);
             expect(dereferenced.properties.search.properties.test1).toBe(dereferenced.properties.a);
             expect(dereferenced.properties.search.properties.test2).toEqual(payload);
           }

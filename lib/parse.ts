@@ -1,16 +1,19 @@
 import * as url from "./util/url.js";
 import { getSchemaIdMode, registerSchemaResources, usesDynamicIdScope } from "./util/schema-resources.js";
-import { filter, all, sort, run } from "./util/plugins.js";
+import { filter, all, sort, run, type FileMetadata } from "./util/plugins.js";
 import {
   ResolverError,
   ParserError,
   UnmatchedParserError,
   UnmatchedResolverError,
+  getErrorMessage,
   isHandledError,
 } from "./util/errors.js";
 import type $Refs from "./refs.js";
 import type { ParserOptions } from "./options.js";
-import type { FileInfo, JSONSchema, Plugin } from "./types/index.js";
+import type { JSONSchema, ResolvedFileInfo } from "./types/index.js";
+
+type Resolver<S extends object> = Extract<NonNullable<ParserOptions<S>["resolve"]>[string], object>;
 
 export interface ParseTarget {
   url: string;
@@ -58,11 +61,11 @@ async function parse<S extends object = JSONSchema, O extends ParserOptions<S> =
     extension: url.getExtension(path),
     ...(reference !== undefined ? { reference } : {}),
     ...(baseUrl !== undefined ? { baseUrl } : {}),
-  } as FileInfo;
+  } satisfies FileMetadata;
 
   // Read the file and then parse the data
   try {
-    const resolvers = filter(all(options.resolve), "canRead", file, undefined, $refs);
+    const resolvers = filter(all(options.resolve), "canRead", file, $refs);
     if (!resolvers.length && typeof target !== "string") {
       // Another document may declare this URI as its $id. A pending physical
       // document would prevent _addAlias from registering that resource.
@@ -72,13 +75,13 @@ async function parse<S extends object = JSONSchema, O extends ParserOptions<S> =
     }
     const resolver = await readFile<S, O>(file, options, $refs, resolvers);
     $ref.pathType = resolver.plugin.name;
-    file.data = resolver.result;
+    const resolvedFile = Object.assign(file, { data: resolver.result });
 
-    const parser = await parseFile<S, O>(file, options, $refs);
+    const parser = await parseFile<S, O>(resolvedFile, options, $refs);
     $ref.value = parser.result;
     $ref.dynamicIdScope = usesDynamicIdScope($ref.value);
     $ref.legacyIdScope = getSchemaIdMode($ref.value);
-    registerSchemaResources($refs, $ref.path!, $ref.value, $ref.pathType, $ref.dynamicIdScope);
+    registerSchemaResources($refs, $ref.path, $ref.value, $ref.pathType, $ref.dynamicIdScope);
 
     return parser.result;
   } catch (err) {
@@ -103,21 +106,20 @@ async function parse<S extends object = JSONSchema, O extends ParserOptions<S> =
  * The promise resolves with the raw file contents and the resolver that was used.
  */
 async function readFile<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-  file: FileInfo,
+  file: FileMetadata,
   options: O,
   $refs: $Refs<S, O>,
-  resolvers: Plugin[],
-): Promise<any> {
+  resolvers: Resolver<S>[],
+) {
   // Run the resolvers, in order, until one of them succeeds
   sort(resolvers);
   try {
-    const data = await run(resolvers, "read", file, $refs);
-    return data;
-  } catch (err: any) {
+    return await run(resolvers, "read", file, $refs);
+  } catch (err) {
     if (!err && options.continueOnError) {
       // No resolver could be matched
       throw new UnmatchedResolverError(file.url);
-    } else if (!err || !("error" in err)) {
+    } else if (!err || typeof err !== "object" || !("error" in err)) {
       // Throw a generic, friendly error.
       throw new SyntaxError(`Unable to resolve $ref pointer "${file.url}"`, { cause: err });
     }
@@ -145,7 +147,7 @@ async function readFile<S extends object = JSONSchema, O extends ParserOptions<S
  * The promise resolves with the parsed file contents and the parser that was used.
  */
 async function parseFile<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-  file: FileInfo,
+  file: ResolvedFileInfo,
   options: O,
   $refs: $Refs<S, O>,
 ) {
@@ -159,24 +161,24 @@ async function parseFile<S extends object = JSONSchema, O extends ParserOptions<
   // Run the parsers, in order, until one of them succeeds
   sort(parsers);
   try {
-    const parser = await run<S, O>(parsers, "parse", file, $refs);
+    const parser = await run(parsers, "parse", file, $refs);
     if (!parser.plugin.allowEmpty && isEmpty(parser.result)) {
       throw new SyntaxError(`Error parsing "${file.url}" as ${parser.plugin.name}. \nParsed value is empty`);
     } else {
       return parser;
     }
-  } catch (err: any) {
+  } catch (err) {
     if (!err && options.continueOnError) {
       // No resolver could be matched
       throw new UnmatchedParserError(file.url);
-    } else if (err && err.message && err.message.startsWith("Error parsing")) {
+    } else if (getErrorMessage(err)?.startsWith("Error parsing")) {
       throw err;
-    } else if (!err || !("error" in err)) {
+    } else if (!err || typeof err !== "object" || !("error" in err)) {
       throw new SyntaxError(`Unable to parse ${file.url}`, { cause: err });
     } else if (err.error instanceof ParserError) {
       throw err.error;
     } else {
-      throw new ParserError(err.error?.message ?? String(err.error), file.url, { cause: err.error });
+      throw new ParserError(getErrorMessage(err.error) ?? String(err.error), file.url, { cause: err.error });
     }
   }
 }
@@ -187,7 +189,7 @@ async function parseFile<S extends object = JSONSchema, O extends ParserOptions<
  * @param value
  * @returns
  */
-function isEmpty(value: any) {
+function isEmpty(value: unknown) {
   return (
     value === undefined ||
     value === null ||

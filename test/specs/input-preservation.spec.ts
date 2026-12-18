@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import $RefParser, { jsonSchemaParserNormalizeArgs } from "../../lib/index.js";
 
 const operations = ["parse", "resolve", "bundle", "dereference"] as const;
@@ -14,7 +14,8 @@ describe("mutateInputSchema: false", () => {
 
     const parser = new $RefParser<typeof original>();
     await parser[operation](original, { mutateInputSchema: false });
-    const result = parser.schema as typeof original;
+    const result = parser.schema;
+    assert.ok(result !== null && typeof result === "object");
 
     expect(result).not.toBe(original);
     expect(result.self).toBe(result);
@@ -45,7 +46,10 @@ describe("mutateInputSchema: false", () => {
       definitions: { Name: { type: "string" } },
       properties: { name: { $ref: "#/definitions/Name" } },
     };
-    const result = await $RefParser.dereference(original, { mutateInputSchema: false });
+    const result = await $RefParser.dereference<{
+      definitions: typeof original.definitions;
+      properties: { name: typeof original.definitions.Name };
+    }>(original, { mutateInputSchema: false });
 
     expect(result.properties.name).toBe(result.definitions.Name);
     expect(result.definitions.Name).not.toBe(original.definitions.Name);
@@ -54,14 +58,18 @@ describe("mutateInputSchema: false", () => {
 
   it("bundles external references within the copy without modifying the input", async () => {
     const original = { properties: { name: { $ref: "name.json" } } };
-    const result = await $RefParser.bundle("https://example.com/root.json", original, {
-      mutateInputSchema: false,
-      resolve: {
-        http: {
-          read: () => JSON.stringify({ type: "string" }),
+    const result = await $RefParser.bundle<{ properties: { name: { type: string } } }>(
+      "https://example.com/root.json",
+      original,
+      {
+        mutateInputSchema: false,
+        resolve: {
+          http: {
+            read: () => JSON.stringify({ type: "string" }),
+          },
         },
       },
-    });
+    );
 
     expect(result.properties.name).toEqual({ type: "string" });
     expect(original.properties.name).toEqual({ $ref: "name.json" });
@@ -69,19 +77,34 @@ describe("mutateInputSchema: false", () => {
 
   it("still copies input when the exported argument normalizer is called directly", () => {
     const original = { properties: { name: { type: "string" } } };
-    const args = jsonSchemaParserNormalizeArgs([original, { mutateInputSchema: false }]);
+    const args = jsonSchemaParserNormalizeArgs<typeof original>([original, { mutateInputSchema: false }]);
 
     expect(args.schema).toEqual(original);
     expect(args.schema).not.toBe(original);
-    expect((args.schema as typeof original).properties).not.toBe(original.properties);
+    assert.ok(typeof args.schema === "object");
+    expect(args.schema.properties).not.toBe(original.properties);
   });
 });
 
 describe("option normalization errors", () => {
+  it("reports non-Error exceptions as callback errors, retaining the original cause", async () => {
+    const options = {
+      get bundle(): never {
+        throw "could not read options";
+      },
+    };
+    const error = await new Promise<Error | null>((resolve) => {
+      void $RefParser.parse({}, options, resolve);
+    });
+    assert.instanceOf(error, Error);
+    expect(error.message).toBe("could not read options");
+    expect(error.cause).toBe("could not read options");
+  });
+
   it.each(operations)("%s delivers schema initialization errors to its callback exactly once", async (operation) => {
     const error = new Error("Cannot read schema identifier");
     const schema = {
-      get $id() {
+      get $id(): never {
         throw error;
       },
     };
@@ -97,7 +120,7 @@ describe("option normalization errors", () => {
   it.each(operations)("%s rejects with the original option error", async (operation) => {
     const error = new Error("Cannot read bundle options");
     const options = {
-      get bundle() {
+      get bundle(): never {
         throw error;
       },
     };
@@ -108,7 +131,7 @@ describe("option normalization errors", () => {
   it.each(operations)("%s delivers option errors to its callback exactly once", async (operation) => {
     const error = new Error("Cannot read bundle options");
     const options = {
-      get bundle() {
+      get bundle(): never {
         throw error;
       },
     };
@@ -143,7 +166,7 @@ describe("option normalization errors", () => {
   it("propagates the original error without logging or using partially normalized options", () => {
     const error = new Error("Cannot read bundle options");
     const options = {
-      get bundle() {
+      get bundle(): never {
         throw error;
       },
     };

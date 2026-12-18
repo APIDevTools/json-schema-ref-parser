@@ -31,13 +31,12 @@ describe("$refs that are substrings of each other", () => {
   );
 
   it("should dereference successfully", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<typeof dereferencedSchema>();
     const schema = await parser.dereference(path.rel("test/specs/substrings/substrings.yaml"));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(dereferencedSchema);
     // Reference equality
-    const properties = schema.properties!;
-    const definitions = schema.definitions!;
+    const { properties, definitions } = schema;
     expect(properties.firstName).to.equal(definitions.name);
     expect(properties.middleName).to.equal(definitions["name-with-min-length"]);
     expect(properties.lastName).to.equal(definitions["name-with-min-length-max-length"]);

@@ -29,12 +29,11 @@ describe("Schema with multiple external $refs to different parts of a file", () 
   );
 
   it("should dereference successfully", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<typeof dereferencedSchema>();
     const schema = await parser.dereference(path.rel("test/specs/external-multiple/external-multiple.yaml"));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(dereferencedSchema);
     // Reference equality
-    // @ts-expect-error TS(2532): Object is possibly 'undefined'.
     expect(schema.properties.user.example).to.equal(schema.example.user);
     // The "circular" flag should NOT be set
     expect(parser.$refs.circular).to.equal(false);

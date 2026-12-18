@@ -1,4 +1,4 @@
-function makeNext() {
+function makeNext(): (callback: () => void) => void {
   if (typeof process === "object" && typeof process.nextTick === "function") {
     return process.nextTick;
   } else if (typeof setImmediate === "function") {

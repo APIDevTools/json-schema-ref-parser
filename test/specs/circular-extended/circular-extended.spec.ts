@@ -1,12 +1,10 @@
-import { describe, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
 import parsedSchema from "./parsed.js";
 import dereferencedSchema from "./dereferenced.js";
 import bundledSchema from "./bundled.js";
-
-import { expect } from "vitest";
 
 describe("Schema with circular $refs that extend each other", () => {
   describe("$ref to self", () => {
@@ -65,10 +63,8 @@ describe("Schema with circular $refs that extend each other", () => {
         helper.shouldNotGetCalled();
       } catch (err) {
         // A ReferenceError should have been thrown
-        expect(err).to.be.an.instanceOf(ReferenceError);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, ReferenceError);
         expect(err.message).to.contain("Circular $ref pointer found at ");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain("specs/circular-extended/circular-extended-self.yaml#/definitions/thing");
 
         // $Refs.circular should be true
@@ -117,16 +113,14 @@ describe("Schema with circular $refs that extend each other", () => {
     );
 
     it("should dereference successfully", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<typeof dereferencedSchema.ancestor.fullyDereferenced>();
       const schema = await parser.dereference(path.rel("test/specs/circular-extended/circular-extended-ancestor.yaml"));
       expect(schema).to.equal(parser.schema);
       expect(schema).to.deep.equal(dereferencedSchema.ancestor.fullyDereferenced);
       // The "circular" flag should be set
       expect(parser.$refs.circular).to.equal(true);
       // Reference equality
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       expect(schema.definitions.person.properties.spouse.properties).to.equal(schema.definitions.person.properties);
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       expect(schema.definitions.person.properties.pet.properties).to.equal(schema.definitions.pet.properties);
     });
 
@@ -155,10 +149,8 @@ describe("Schema with circular $refs that extend each other", () => {
         helper.shouldNotGetCalled();
       } catch (err) {
         // A ReferenceError should have been thrown
-        expect(err).to.be.an.instanceOf(ReferenceError);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, ReferenceError);
         expect(err.message).to.contain("Circular $ref pointer found at ");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain(
           "specs/circular-extended/definitions/person-with-spouse.yaml#/properties/spouse",
         );
@@ -211,24 +203,19 @@ describe("Schema with circular $refs that extend each other", () => {
     );
 
     it("should dereference successfully", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<typeof dereferencedSchema.indirect.fullyDereferenced>();
       const schema = await parser.dereference(path.rel("test/specs/circular-extended/circular-extended-indirect.yaml"));
       expect(schema).to.equal(parser.schema);
       expect(schema).to.deep.equal(dereferencedSchema.indirect.fullyDereferenced);
       // The "circular" flag should be set
       expect(parser.$refs.circular).to.equal(true);
       // Reference equality
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       expect(schema.definitions.parent.properties.children.items.properties).to.equal(
-        // @ts-expect-error TS(2532): Object is possibly 'undefined'.
         schema.definitions.child.properties,
       );
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       expect(schema.definitions.child.properties.parents.items.properties).to.equal(
-        // @ts-expect-error TS(2532): Object is possibly 'undefined'.
         schema.definitions.parent.properties,
       );
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       expect(schema.definitions.child.properties.pet.properties).to.equal(schema.definitions.pet.properties);
     });
 
@@ -257,10 +244,8 @@ describe("Schema with circular $refs that extend each other", () => {
         helper.shouldNotGetCalled();
       } catch (err) {
         // A ReferenceError should have been thrown
-        expect(err).to.be.an.instanceOf(ReferenceError);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, ReferenceError);
         expect(err.message).to.contain("Circular $ref pointer found at ");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain(
           "specs/circular-extended/definitions/child-with-parents.yaml#/properties/parents/items",
         );
@@ -315,7 +300,7 @@ describe("Schema with circular $refs that extend each other", () => {
     );
 
     it("should dereference successfully", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<typeof dereferencedSchema.indirectAncestor.fullyDereferenced>();
       const schema = await parser.dereference(
         path.rel("test/specs/circular-extended/circular-extended-indirect-ancestor.yaml"),
       );
@@ -324,14 +309,10 @@ describe("Schema with circular $refs that extend each other", () => {
       // The "circular" flag should be set
       expect(parser.$refs.circular).to.equal(true);
       // Reference equality
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       expect(schema.definitions.parent.properties.child.properties).to.equal(schema.definitions.child.properties);
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       expect(schema.definitions.child.properties.children.items.properties).to.equal(
-        // @ts-expect-error TS(2532): Object is possibly 'undefined'.
         schema.definitions.child.properties,
       );
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       expect(schema.definitions.pet.properties).to.equal(schema.definitions.child.properties.pet.properties);
     });
 
@@ -358,10 +339,8 @@ describe("Schema with circular $refs that extend each other", () => {
         helper.shouldNotGetCalled();
       } catch (err) {
         // A ReferenceError should have been thrown
-        expect(err).to.be.an.instanceOf(ReferenceError);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, ReferenceError);
         expect(err.message).to.contain("Circular $ref pointer found at ");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain("specs/circular-extended/definitions/child-with-children.yaml#/properties");
 
         // $Refs.circular should be true

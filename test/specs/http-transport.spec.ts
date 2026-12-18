@@ -3,10 +3,11 @@ import { createServer, type RequestListener, type Server } from "node:http";
 import type { Socket } from "node:net";
 import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync, zstdCompressSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type * as url from "../../lib/util/url.js";
 import $RefParser from "../../lib/index.js";
 
 vi.mock("../../lib/util/url.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../lib/util/url.js")>()),
+  ...(await importOriginal<typeof url>()),
   // Approve the local fixture while exercising the actual pinned HTTP transport.
   resolveUrlSafety: async () => ({ unsafe: false, addresses: [{ address: "127.0.0.1", family: 4 }] }),
 }));

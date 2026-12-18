@@ -126,11 +126,11 @@ if (!process.env.BROWSER) {
 
 if (!process.env.BROWSER) {
   describe("Handle Windows file paths", () => {
-    beforeAll(function (this: any) {
+    beforeAll(() => {
       vi.spyOn(isWin, "isWindows").mockReturnValue(true);
     });
 
-    afterAll(function (this: any) {
+    afterAll(() => {
       vi.restoreAllMocks();
     });
 
@@ -158,12 +158,12 @@ if (!process.env.BROWSER) {
 }
 
 describe("Handle Linux file paths", () => {
-  beforeAll(function (this: any) {
+  beforeAll(() => {
     //Force isWindows to always be false for this section of the test
     vi.spyOn(isWin, "isWindows").mockReturnValue(false);
   });
 
-  afterAll(function (this: any) {
+  afterAll(() => {
     vi.restoreAllMocks();
   });
 
@@ -190,11 +190,11 @@ describe("Round-trip special characters in filesystem paths", () => {
   // POSIX-only: on Windows, fromFileSystemPath prepends cwd() and normalizes
   // separators, so these absolute-POSIX-path assertions don't hold. Mocked the
   // same way as the "Handle Linux file paths" block above.
-  beforeAll(function (this: any) {
+  beforeAll(() => {
     vi.spyOn(isWin, "isWindows").mockReturnValue(false);
   });
 
-  afterAll(function (this: any) {
+  afterAll(() => {
     vi.restoreAllMocks();
   });
 

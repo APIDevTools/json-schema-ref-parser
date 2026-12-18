@@ -1,9 +1,19 @@
 import { describe, it, expect } from "vitest";
 import $RefParser from "../../../lib/index.js";
 
+interface RecursiveModel {
+  title: string;
+  properties: { children: { items: RecursiveModel } };
+  $ref?: string;
+}
+
+interface RecursiveSchema {
+  $defs: { RecursiveModel: RecursiveModel };
+}
+
 describe("Issue #370: $ref with sibling keys and recursive model", () => {
   it("should dereference when $ref is wrapped in allOf (old Pydantic format)", async () => {
-    const schema = await $RefParser.dereference({
+    const schema = await $RefParser.dereference<RecursiveSchema>({
       $defs: {
         RecursiveModel: {
           additionalProperties: false,
@@ -32,7 +42,7 @@ describe("Issue #370: $ref with sibling keys and recursive model", () => {
   });
 
   it("should dereference when $ref is a sibling alongside $defs (new Pydantic format)", async () => {
-    const schema = await $RefParser.dereference({
+    const schema = await $RefParser.dereference<RecursiveSchema>({
       $defs: {
         RecursiveModel: {
           additionalProperties: false,

@@ -36,7 +36,11 @@ describe("shared objects in distinct schema resources", () => {
       properties: { other: { $ref: external.$id } },
     };
 
-    const bundled = await $RefParser.bundle(root.$id, root, memoryOptions({ [external.$id]: external }, []));
+    const bundled = await $RefParser.bundle<{ properties: { other: typeof external } }>(
+      root.$id,
+      root,
+      memoryOptions({ [external.$id]: external }, []),
+    );
 
     expect(bundled.properties.other.value).toEqual({ $ref: "child.json" });
   });

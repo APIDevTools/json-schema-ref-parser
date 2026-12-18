@@ -1,8 +1,8 @@
-import { expect, describe, it } from "vitest";
-import $RefParser from "../../../lib";
-import helper from "../../utils/helper";
-import path from "../../utils/path";
-import { InvalidPointerError, JSONParserErrorGroup } from "../../../lib/util/errors";
+import { assert, describe, expect, it } from "vitest";
+import $RefParser from "../../../lib/index.js";
+import helper from "../../utils/helper.js";
+import path from "../../utils/path.js";
+import { InvalidPointerError, JSONParserErrorGroup } from "../../../lib/util/errors.js";
 
 describe("Schema with invalid pointers", () => {
   it("should throw an error for an invalid pointer", async () => {
@@ -10,10 +10,8 @@ describe("Schema with invalid pointers", () => {
       await $RefParser.dereference(path.rel("test/specs/invalid-pointers/invalid.json"));
       helper.shouldNotGetCalled();
     } catch (err) {
-      expect(err).to.be.an.instanceOf(InvalidPointerError);
-      expect((err as InvalidPointerError).message).to.contain(
-        'Invalid $ref pointer "f". Pointers must begin with "#/"',
-      );
+      assert.instanceOf(err, InvalidPointerError);
+      expect(err.message).to.contain('Invalid $ref pointer "f". Pointers must begin with "#/"');
     }
   });
 
@@ -22,11 +20,10 @@ describe("Schema with invalid pointers", () => {
     try {
       await parser.dereference(path.rel("test/specs/invalid-pointers/invalid.json"), { continueOnError: true });
       helper.shouldNotGetCalled();
-    } catch (e) {
-      const err = e as JSONParserErrorGroup;
-      expect(err).to.be.instanceof(JSONParserErrorGroup);
+    } catch (err) {
+      assert.instanceOf(err, JSONParserErrorGroup);
       expect(err.files).to.equal(parser);
-      expect(err.message).to.equal(
+      expect(path.unixify(err.message)).to.equal(
         `1 error occurred while reading '${path.abs("test/specs/invalid-pointers/invalid.json")}'`,
       );
       expect(err.errors).to.containSubset([

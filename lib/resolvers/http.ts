@@ -1,12 +1,25 @@
 import * as url from "../util/url.js";
 import { ResolverError } from "../util/errors.js";
 import type { FileInfo, HTTPResolverOptions, JSONSchema } from "../types/index.js";
-import type { IncomingMessage } from "node:http";
-import type { RequestOptions, request as httpsRequest } from "node:https";
+import type * as Http from "node:http";
+import type * as Https from "node:https";
 import type { LookupFunction } from "node:net";
 import type * as NodeStream from "node:stream";
 import type * as StreamPromises from "node:stream/promises";
 import type * as Zlib from "node:zlib";
+
+interface NodeModules {
+  "node:http": typeof Http;
+  "node:https": typeof Https;
+  "node:stream": typeof NodeStream;
+  "node:stream/promises": typeof StreamPromises;
+  "node:zlib": typeof Zlib;
+}
+
+// A variable import keeps Node-only dependencies out of browser module graphs.
+function importNodeModule<K extends keyof NodeModules>(name: K): Promise<NodeModules[K]> {
+  return import(name);
+}
 
 const DEFAULT_MAX_CONTENT_LENGTH = 50 * 1024 * 1024;
 const MAX_CONTENT_ENCODINGS = 5;
@@ -24,7 +37,12 @@ const FORBIDDEN_PINNED_REQUEST_HEADERS = [
   "upgrade",
 ];
 
-export default {
+interface BuiltInHTTPResolver extends HTTPResolverOptions {
+  canRead(file: FileInfo): boolean;
+  read(file: FileInfo): Promise<Buffer>;
+}
+
+const httpResolver: BuiltInHTTPResolver = {
   /**
    * The order that this resolver will run, in relation to other resolvers.
    */
@@ -90,7 +108,9 @@ export default {
 
     return download(u, this);
   },
-} as HTTPResolverOptions<JSONSchema>;
+};
+
+export default httpResolver;
 
 /**
  * Downloads the given file.
@@ -120,23 +140,16 @@ async function download<S extends object = JSONSchema>(
     pendingResponse = await get(u, httpOptions, resolvedAddresses);
     const res = pendingResponse.response;
     if (res.status >= 400) {
-      const error = new Error(`HTTP ERROR ${res.status}`) as Error & { status?: number };
-      error.status = res.status;
-      throw error;
+      throw Object.assign(new Error(`HTTP ERROR ${res.status}`), { status: res.status });
     } else if (res.status >= 300) {
-      if (!Number.isNaN(httpOptions.redirects) && redirects.length > httpOptions.redirects!) {
-        const error = new Error(
-          `Error downloading ${redirects[0]}. \nToo many redirects: \n  ${redirects.join(" \n  ")}`,
-        ) as Error & { status?: number };
-        error.status = res.status;
-        throw new ResolverError(error);
+      if (httpOptions.redirects !== undefined && redirects.length > httpOptions.redirects) {
+        const message = `Error downloading ${redirects[0]}. \nToo many redirects: \n  ${redirects.join(" \n  ")}`;
+        throw new ResolverError(Object.assign(new Error(message), { status: res.status }));
       } else {
         const location = res.getHeader("location");
 
         if (!location) {
-          const error = new Error(`HTTP ${res.status} redirect with no location header`) as Error & { status?: number };
-          error.status = res.status;
-          throw error;
+          throw Object.assign(new Error(`HTTP ${res.status} redirect with no location header`), { status: res.status });
         }
 
         const redirectTo = url.resolve(u.href, location);
@@ -152,7 +165,7 @@ async function download<S extends object = JSONSchema>(
     const wrappedError = new Error(`Error downloading ${u.href}: ${cause.message}`, { cause });
 
     if ("code" in cause) {
-      (wrappedError as Error & { code?: unknown }).code = cause.code;
+      Object.assign(wrappedError, { code: cause.code });
     }
 
     throw new ResolverError(wrappedError, u.href);
@@ -269,11 +282,9 @@ async function pinnedGet<S extends object>(
   resolvedAddresses: readonly url.ResolvedUrlAddress[],
   signal: AbortSignal | undefined,
 ): Promise<HttpResponse> {
-  // Keep the Node-only implementation out of browser module graphs.
-  const httpModuleName = u.protocol === "https:" ? "node:https" : "node:http";
-  const { request } = (await import(httpModuleName)) as { request: typeof httpsRequest };
+  const { request } = await importNodeModule(u.protocol === "https:" ? "node:https" : "node:http");
 
-  const requestOptions: RequestOptions & { autoSelectFamily: boolean } = {
+  const requestOptions: Https.RequestOptions & { autoSelectFamily: boolean } = {
     method: "GET",
     headers: pinnedRequestHeaders(httpOptions.headers),
     lookup: createPinnedLookup(u.hostname, resolvedAddresses),
@@ -284,7 +295,7 @@ async function pinnedGet<S extends object>(
     requestOptions.signal = signal;
   }
 
-  const res = await new Promise<IncomingMessage>((resolve, reject) => {
+  const res = await new Promise<Http.IncomingMessage>((resolve, reject) => {
     let receivedResponse = false;
     const req = request(u, requestOptions, (response) => {
       receivedResponse = true;
@@ -340,7 +351,7 @@ function pinnedRequestHeaders(headers: HTTPResolverOptions["headers"]): Record<s
 }
 
 async function readIncomingBody(
-  res: IncomingMessage,
+  res: Http.IncomingMessage,
   maxContentLength: number,
   signal: AbortSignal | undefined,
 ): Promise<Buffer> {
@@ -358,14 +369,10 @@ async function readIncomingBody(
     }
   }
 
-  // Variable imports keep Node's stream and decompression modules out of browser graphs.
-  const streamModuleName = "node:stream";
-  const pipelineModuleName = "node:stream/promises";
-  const zlibModuleName = "node:zlib";
   const [{ Duplex, Transform, Writable }, { pipeline }, zlib] = await Promise.all([
-    import(streamModuleName) as Promise<typeof NodeStream>,
-    import(pipelineModuleName) as Promise<typeof StreamPromises>,
-    import(zlibModuleName) as Promise<typeof Zlib>,
+    importNodeModule("node:stream"),
+    importNodeModule("node:stream/promises"),
+    importNodeModule("node:zlib"),
   ]);
   const incompleteBodyError = new Error("The connection was closed before the response body was complete");
   if (res.destroyed) {
@@ -479,8 +486,9 @@ function createPinnedLookup(hostname: string, resolvedAddresses: readonly url.Re
     const candidates = pinnedAddresses.filter(({ family }) => requestedFamily === 0 || family === requestedFamily);
 
     if (normalizedHostname !== expectedHostname || candidates.length === 0) {
-      const error = new Error(`No validated address is available for ${lookupHostname}`) as NodeJS.ErrnoException;
-      error.code = "ENOTFOUND";
+      const error = Object.assign(new Error(`No validated address is available for ${lookupHostname}`), {
+        code: "ENOTFOUND",
+      });
       callback(error, "", 0);
     } else if (options.all) {
       callback(null, candidates);

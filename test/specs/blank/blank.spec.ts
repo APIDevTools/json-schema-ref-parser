@@ -1,11 +1,11 @@
-import { describe, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
 import parsedSchema from "./parsed.js";
 import dereferencedSchema from "./dereferenced.js";
 
-import { expect } from "vitest";
+type BlankSchema = Omit<typeof dereferencedSchema, "binary"> & { binary: Buffer };
 
 describe("Blank files", () => {
   describe("main file", () => {
@@ -14,10 +14,8 @@ describe("Blank files", () => {
         await $RefParser.parse(path.rel("test/specs/blank/files/blank.yaml"));
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.an.instanceOf(SyntaxError);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, SyntaxError);
         expect(err.message).to.contain("blank/files/blank.yaml");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain("is not a valid JSON Schema");
       }
     });
@@ -29,12 +27,9 @@ describe("Blank files", () => {
         });
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.an.instanceOf(SyntaxError);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, SyntaxError);
         expect(err.message).to.contain("Error parsing ");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain("blank/files/blank.yaml");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain("Parsed value is empty");
       }
     });
@@ -46,10 +41,8 @@ describe("Blank files", () => {
         });
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.an.instanceOf(SyntaxError);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, SyntaxError);
         expect(err.message).to.contain("Error parsing ");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain("blank/files/blank.json");
       }
     });
@@ -81,15 +74,13 @@ describe("Blank files", () => {
     );
 
     it("should dereference successfully", async () => {
-      const schema = await $RefParser.dereference(path.rel("test/specs/blank/blank.yaml"));
-      schema.binary = helper.convertNodeBuffersToPOJOs(schema.binary);
-      expect(schema).to.deep.equal(dereferencedSchema);
+      const schema = await $RefParser.dereference<BlankSchema>(path.rel("test/specs/blank/blank.yaml"));
+      expect({ ...schema, binary: helper.convertNodeBuffersToPOJOs(schema.binary) }).to.deep.equal(dereferencedSchema);
     });
 
     it("should bundle successfully", async () => {
-      const schema = await $RefParser.bundle(path.rel("test/specs/blank/blank.yaml"));
-      schema.binary = helper.convertNodeBuffersToPOJOs(schema.binary);
-      expect(schema).to.deep.equal(dereferencedSchema);
+      const schema = await $RefParser.bundle<BlankSchema>(path.rel("test/specs/blank/blank.yaml"));
+      expect({ ...schema, binary: helper.convertNodeBuffersToPOJOs(schema.binary) }).to.deep.equal(dereferencedSchema);
     });
 
     it('should throw an error if "allowEmpty" is disabled', async () => {
@@ -99,12 +90,9 @@ describe("Blank files", () => {
         });
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.an.instanceOf(SyntaxError);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, SyntaxError);
         expect(err.message).to.contain("Error parsing ");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain("blank/files/blank.png");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain("Parsed value is empty");
       }
     });

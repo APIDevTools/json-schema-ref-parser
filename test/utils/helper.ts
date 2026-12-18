@@ -18,15 +18,19 @@ const helper = {
    * @param {...*} [params] - The expected resolved file paths and values
    * @returns {Function}
    */
-  testResolve(filePath: string, ..._args: any[]) {
-    const parsedSchema = arguments[2];
-    const expectedFiles: any = [];
-    const messages: any = [];
-    let actualFiles: any;
+  testResolve(filePath: string, ...pairs: unknown[]) {
+    const parsedSchema = pairs[1];
+    const expectedFiles: string[] = [];
+    const messages: unknown[] = [];
+    let actualFiles: string[] | undefined;
 
-    for (let i = 1; i < arguments.length; i += 2) {
-      expectedFiles.push(arguments[i]);
-      messages.push(arguments[i + 1]);
+    for (let i = 0; i < pairs.length; i += 2) {
+      const file = pairs[i];
+      if (typeof file !== "string" || i + 1 === pairs.length) {
+        throw new TypeError("Expected pairs of file paths and resolved values.");
+      }
+      expectedFiles.push(file);
+      messages.push(pairs[i + 1]);
     }
 
     return async () => {
@@ -56,7 +60,6 @@ const helper = {
       const values = $refs.values();
       expect(values).to.have.keys(expectedFiles);
       for (const [i, file] of expectedFiles.entries()) {
-        // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
         const actual = helper.convertNodeBuffersToPOJOs(values[file]);
         const expected = messages[i];
         expect(actual).to.deep.equal(expected, file);
@@ -67,27 +70,21 @@ const helper = {
   /**
    * Converts Buffer objects to POJOs, so they can be compared using Chai
    */
-  convertNodeBuffersToPOJOs(value: any) {
-    if (value && (value._isBuffer || (value.constructor && value.constructor.name === "Buffer"))) {
-      // Convert Buffers to POJOs for comparison
-      value = value.toJSON();
+  convertNodeBuffersToPOJOs(value: unknown): unknown {
+    if (
+      value &&
+      typeof value === "object" &&
+      (("_isBuffer" in value && value._isBuffer) || value.constructor?.name === "Buffer") &&
+      "toJSON" in value &&
+      typeof value.toJSON === "function"
+    ) {
+      return value.toJSON();
     }
     return value;
   },
 
-  /**
-   * Creates a deep clone of the given value.
-   */
-  cloneDeep(value: any) {
-    let clone = value;
-    if (value && typeof value === "object") {
-      clone = value instanceof Array ? [] : {};
-      const keys = Object.keys(value);
-      for (let i = 0; i < keys.length; i++) {
-        clone[keys[i]] = helper.cloneDeep(value[keys[i]]);
-      }
-    }
-    return clone;
+  cloneDeep<T>(value: T): T {
+    return structuredClone(value);
   },
 };
 

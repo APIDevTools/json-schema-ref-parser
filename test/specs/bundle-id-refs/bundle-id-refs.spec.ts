@@ -4,7 +4,9 @@ import path from "../../utils/path.js";
 
 describe("Bundle with $id in sub-schemas (issue #355)", () => {
   it("should not create invalid cross-$id $ref pointers when bundling", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<{
+      oneOf: [{ $id: string; allOf: object[] }, { $id: string; allOf: [{ $ref: string }, object] }];
+    }>();
     const bundled = await parser.bundle(path.rel("test/specs/bundle-id-refs/root.schema.json"));
 
     // The bundled schema should have both sub-schemas inlined

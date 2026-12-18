@@ -14,7 +14,11 @@ describe("URL resolution regressions", () => {
       properties: { value: { $ref: `#/definitions/${key}` } },
     };
 
-    const result = await $RefParser.dereference("https://example.com/schema.json", schema, {});
+    const result = await $RefParser.dereference<{ properties: { value: typeof target } }>(
+      "https://example.com/schema.json",
+      schema,
+      {},
+    );
 
     expect(result.properties.value).toBe(target);
   });

@@ -1,6 +1,5 @@
-import { ParserError } from "../util/errors.js";
-import type { FileInfo } from "../types/index.js";
-import type { Plugin } from "../types/index.js";
+import { ParserError, getErrorMessage } from "../util/errors.js";
+import type { FileInfo, Plugin } from "../types/index.js";
 
 export default {
   /**
@@ -46,12 +45,12 @@ export default {
 
       try {
         return JSON.parse(data);
-      } catch (e: any) {
-        throw new ParserError(e.message, file.url);
+      } catch (e) {
+        throw new ParserError(getErrorMessage(e) ?? String(e), file.url);
       }
     } else {
       // data is already a JavaScript value (object, array, number, null, NaN, etc.)
-      return data as object;
+      return data;
     }
   },
-} as Plugin;
+} satisfies Plugin;

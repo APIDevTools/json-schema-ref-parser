@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { FileInfo } from "../../../lib/index.js";
 import $RefParser from "../../../lib/index.js";
-import type { ParserOptions } from "../../../lib/options.js";
+import type { DereferencedFixture } from "../../utils/dereferenced-fixture.js";
 
 const isBrowser = typeof window !== "undefined";
 const isWindows = /^win/.test(globalThis.process ? globalThis.process.platform : "");
 
-function createHttpResolver(remotes: Record<string, unknown>) {
+function createHttpResolver(remotes: Record<string, object>) {
   return {
     order: 1,
     canRead: /^https?:\/\//i,
@@ -22,13 +22,13 @@ function createHttpResolver(remotes: Record<string, unknown>) {
   };
 }
 
-async function dereferenceWithRemotes(schema: unknown, remotes: Record<string, unknown>) {
-  const parser = new $RefParser();
-  const result = await parser.dereference(structuredClone(schema as object), {
+async function dereferenceWithRemotes<Result extends object>(schema: object, remotes: Record<string, object>) {
+  const parser = new $RefParser<Result>();
+  const result = await parser.dereference(structuredClone(schema), {
     resolve: {
       http: createHttpResolver(remotes),
     },
-  } as ParserOptions);
+  });
 
   return { parser, result };
 }
@@ -60,10 +60,13 @@ describe("Adapted $ref conformance scenarios", () => {
         ],
       };
 
-      const result = await $RefParser.dereference(structuredClone(schema));
+      const result = await $RefParser.dereference<{
+        $defs: typeof schema.$defs;
+        allOf: [typeof schema.$defs.x.not.$defs.y];
+      }>(structuredClone(schema));
 
-      expect((result as any).allOf[0]).toBe((result as any).$defs.x.not.$defs.y);
-      expect((result as any).allOf[0]).toMatchObject({ type: "number" });
+      expect(result.allOf[0]).toBe(result.$defs.x.not.$defs.y);
+      expect(result.allOf[0]).toMatchObject({ type: "number" });
     });
 
     it("should evaluate $id before root-level $ref", async () => {
@@ -87,11 +90,13 @@ describe("Adapted $ref conformance scenarios", () => {
         },
       };
 
-      const result = await $RefParser.dereference(structuredClone(schema));
+      const result = await $RefParser.dereference<{ maximum: number; $defs: typeof schema.$defs }>(
+        structuredClone(schema),
+      );
 
-      expect((result as any).maximum).toBe(10);
-      expect((result as any).$defs.bigint.maximum).toBe(10);
-      expect((result as any).$defs.smallint.maximum).toBe(2);
+      expect(result.maximum).toBe(10);
+      expect(result.$defs.bigint.maximum).toBe(10);
+      expect(result.$defs.smallint.maximum).toBe(2);
     });
 
     it("should resolve file URI pointers on non-Windows Node runtimes", async () => {
@@ -109,11 +114,11 @@ describe("Adapted $ref conformance scenarios", () => {
           },
         },
         $ref: "#/$defs/foo",
-      };
+      } as const;
 
-      const result = await $RefParser.dereference(structuredClone(schema));
+      const result = await $RefParser.dereference<DereferencedFixture<typeof schema>>(structuredClone(schema));
 
-      expect((result as any).type).toBe("number");
+      expect(result.type).toBe("number");
     });
 
     it("should resolve empty tokens inside JSON Pointer segments", async () => {
@@ -134,16 +139,21 @@ describe("Adapted $ref conformance scenarios", () => {
             $ref: "#/$defs//$defs/",
           },
         ],
-      };
+      } as const;
 
-      const result = await $RefParser.dereference(structuredClone(schema));
+      const result = await $RefParser.dereference<DereferencedFixture<typeof schema>>(structuredClone(schema));
 
-      expect((result as any).allOf[0]).toBe((result as any).$defs[""].$defs[""]);
-      expect((result as any).allOf[0].type).toBe("number");
+      expect(result.allOf[0]).toBe(result.$defs[""].$defs[""]);
+      expect(result.allOf[0].type).toBe("number");
     });
   });
 
   describe("adapted from JSON Schema Test Suite tests/draft2020-12/refRemote.json", () => {
+    interface ListSchema {
+      type: string;
+      items: { type: string };
+    }
+
     it("should follow base URI changes in nested item scopes", async () => {
       // Adapted from refRemote.json: "base URI change"
       const schema = {
@@ -157,13 +167,13 @@ describe("Adapted $ref conformance scenarios", () => {
         },
       };
 
-      const { result } = await dereferenceWithRemotes(schema, {
+      const { result } = await dereferenceWithRemotes<{ items: { items: { type: string } } }>(schema, {
         "http://localhost:1234/draft2020-12/baseUriChange/folderInteger.json": {
           type: "integer",
         },
       });
 
-      expect((result as any).items.items).toMatchObject({ type: "integer" });
+      expect(result.items.items).toMatchObject({ type: "integer" });
     });
 
     it("should resolve refs against a folder-changing $id in $defs", async () => {
@@ -188,14 +198,17 @@ describe("Adapted $ref conformance scenarios", () => {
         },
       };
 
-      const { result } = await dereferenceWithRemotes(schema, {
+      const { result } = await dereferenceWithRemotes<{
+        properties: { list: ListSchema };
+        $defs: { baz: ListSchema };
+      }>(schema, {
         "http://localhost:1234/draft2020-12/baseUriChangeFolder/folderInteger.json": {
           type: "integer",
         },
       });
 
-      expect((result as any).properties.list).toBe((result as any).$defs.baz);
-      expect((result as any).properties.list.items).toMatchObject({ type: "integer" });
+      expect(result.properties.list).toBe(result.$defs.baz);
+      expect(result.properties.list.items).toMatchObject({ type: "integer" });
     });
 
     it("should resolve refs against folder-changing $id scopes inside subschemas", async () => {
@@ -224,14 +237,17 @@ describe("Adapted $ref conformance scenarios", () => {
         },
       };
 
-      const { result } = await dereferenceWithRemotes(schema, {
+      const { result } = await dereferenceWithRemotes<{
+        properties: { list: ListSchema };
+        $defs: { baz: { $defs: { bar: ListSchema } } };
+      }>(schema, {
         "http://localhost:1234/draft2020-12/baseUriChangeFolderInSubschema/folderInteger.json": {
           type: "integer",
         },
       });
 
-      expect((result as any).properties.list).toBe((result as any).$defs.baz.$defs.bar);
-      expect((result as any).properties.list.items).toMatchObject({ type: "integer" });
+      expect(result.properties.list).toBe(result.$defs.baz.$defs.bar);
+      expect(result.properties.list.items).toMatchObject({ type: "integer" });
     });
 
     it("should dereference root refs embedded inside remote definitions", async () => {
@@ -247,7 +263,10 @@ describe("Adapted $ref conformance scenarios", () => {
         },
       };
 
-      const { parser, result } = await dereferenceWithRemotes(schema, {
+      interface OrNull {
+        anyOf: [{ type: "null" }, { type: string; $defs: { orNull: OrNull } }];
+      }
+      const { parser, result } = await dereferenceWithRemotes<{ properties: { name: OrNull } }>(schema, {
         "http://localhost:1234/draft2020-12/name-defs.json": {
           $schema: "https://json-schema.org/draft/2020-12/schema",
           $defs: {
@@ -259,7 +278,7 @@ describe("Adapted $ref conformance scenarios", () => {
         },
       });
 
-      const orNull = (result as any).properties.name;
+      const orNull = result.properties.name;
       const remoteRoot = orNull.anyOf[1];
 
       expect(parser.$refs.circular).toBe(true);
@@ -275,7 +294,10 @@ describe("Adapted $ref conformance scenarios", () => {
         $ref: "ref-and-defs.json",
       };
 
-      const { result } = await dereferenceWithRemotes(schema, {
+      interface Inner {
+        properties: { bar: { type: string } };
+      }
+      const { result } = await dereferenceWithRemotes<Inner & { $defs: { inner: Inner } }>(schema, {
         "http://localhost:1234/draft2020-12/ref-and-defs.json": {
           $schema: "https://json-schema.org/draft/2020-12/schema",
           $id: "http://localhost:1234/draft2020-12/ref-and-defs.json",
@@ -290,8 +312,8 @@ describe("Adapted $ref conformance scenarios", () => {
         },
       });
 
-      expect((result as any).properties.bar).toMatchObject({ type: "string" });
-      expect((result as any).$defs.inner.properties.bar).toMatchObject({ type: "string" });
+      expect(result.properties.bar).toMatchObject({ type: "string" });
+      expect(result.$defs.inner.properties.bar).toMatchObject({ type: "string" });
     });
 
     it("should resolve nested remote refs relative to the retrieved document URI", async () => {
@@ -306,7 +328,9 @@ describe("Adapted $ref conformance scenarios", () => {
         },
       };
 
-      const { result } = await dereferenceWithRemotes(schema, {
+      const { result } = await dereferenceWithRemotes<{
+        properties: { name: { properties: { foo: { type: string } } } };
+      }>(schema, {
         "http://localhost:1234/draft2020-12/nested/foo-ref-string.json": {
           $schema: "https://json-schema.org/draft/2020-12/schema",
           type: "object",
@@ -322,7 +346,7 @@ describe("Adapted $ref conformance scenarios", () => {
         },
       });
 
-      expect((result as any).properties.name.properties.foo).toMatchObject({ type: "string" });
+      expect(result.properties.name.properties.foo).toMatchObject({ type: "string" });
     });
   });
 });

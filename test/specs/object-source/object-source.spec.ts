@@ -9,8 +9,7 @@ import parsedSchema from "./parsed.js";
 import dereferencedSchema from "./dereferenced.js";
 import bundledSchema from "./bundled.js";
 
-// @ts-expect-error TS(2345): Argument of type 'string | undefined' is not assig... Remove this comment to see the full error message
-const isWindows = /^win/.test(globalThis.process ? globalThis.process.platform : undefined);
+const isWindows = /^win/.test(globalThis.process?.platform ?? "");
 
 describe("Object sources (instead of file paths)", () => {
   describe.runIf(typeof window !== "undefined")("without a global Buffer", () => {
@@ -42,7 +41,7 @@ describe("Object sources (instead of file paths)", () => {
 
     it("dereferences an in-memory schema", async () => {
       const schema = structuredClone(internalRefsParsedSchema);
-      const result = await $RefParser.dereference<typeof schema>(schema);
+      const result = await $RefParser.dereference<typeof internalRefsDereferencedSchema>(schema);
       expect(result.properties.name).toBe(schema.definitions.name);
     });
   });
@@ -58,7 +57,7 @@ describe("Object sources (instead of file paths)", () => {
   });
 
   it("should dereference a single object", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<typeof internalRefsDereferencedSchema>();
     const schema = await parser.dereference(helper.cloneDeep(internalRefsParsedSchema));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(internalRefsDereferencedSchema);
@@ -69,22 +68,16 @@ describe("Object sources (instead of file paths)", () => {
       expect(parser.$refs.values()).to.have.keys(expectedPaths);
     }
     // Reference equality
-    // @ts-expect-error TS(2532): Object is possibly 'undefined'.
     expect(schema.properties.name).to.equal(schema.definitions.name);
-    // @ts-expect-error TS(2532): Object is possibly 'undefined'.
     expect(schema.definitions.requiredString)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.definitions.name.properties.first)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.definitions.name.properties.last)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.properties.name.properties.first)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.properties.name.properties.last);
   });
 
   it("should dereference an object that references external files", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<typeof dereferencedSchema>();
     const schema = await parser.dereference(helper.cloneDeep(parsedSchema.schema));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(dereferencedSchema);
@@ -100,17 +93,11 @@ describe("Object sources (instead of file paths)", () => {
       expect(parser.$refs.values()).to.have.keys(expectedPaths);
     }
     // Reference equality
-    // @ts-expect-error TS(2532): Object is possibly 'undefined'.
     expect(schema.properties.name).to.equal(schema.definitions.name);
-    // @ts-expect-error TS(2532): Object is possibly 'undefined'.
     expect(schema.definitions.requiredString)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.definitions.name.properties.first)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.definitions.name.properties.last)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.properties.name.properties.first)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.properties.name.properties.last);
     // The "circular" flag should NOT be set
     expect(parser.$refs.circular).to.equal(false);

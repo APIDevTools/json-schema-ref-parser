@@ -90,6 +90,8 @@
     "curly": ["error", "all"],
     "prefer-const": "error",
     "object-shorthand": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-assertion": "error",
     "typescript/no-duplicate-enum-values": "error",
     "typescript/no-empty-object-type": "error",
     "typescript/no-extra-non-null-assertion": "error",

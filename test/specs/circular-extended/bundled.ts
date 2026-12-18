@@ -1,3 +1,20 @@
+const pet = {
+  title: "pet",
+  type: "object",
+  properties: {
+    age: {
+      type: "number",
+    },
+    name: {
+      type: "string",
+    },
+    species: {
+      type: "string",
+      enum: ["cat", "dog", "bird", "fish"],
+    },
+  },
+};
+
 const bundledSchema = {
   self: {
     definitions: {
@@ -10,22 +27,7 @@ const bundledSchema = {
     },
   },
 
-  pet: {
-    title: "pet",
-    type: "object",
-    properties: {
-      age: {
-        type: "number",
-      },
-      name: {
-        type: "string",
-      },
-      species: {
-        type: "string",
-        enum: ["cat", "dog", "bird", "fish"],
-      },
-    },
-  },
+  pet,
 
   ancestor: {
     definitions: {
@@ -47,7 +49,7 @@ const bundledSchema = {
           },
         },
       },
-      pet: null,
+      pet,
     },
   },
 
@@ -90,13 +92,13 @@ const bundledSchema = {
           },
         },
       },
-      pet: null,
+      pet,
     },
   },
 
   indirectAncestor: {
     definitions: {
-      pet: null,
+      pet,
       parent: {
         title: "parent",
         properties: {
@@ -135,13 +137,5 @@ const bundledSchema = {
     },
   },
 };
-
-// @ts-expect-error TS(2322): Type '{ title: string; type: string; properties: {... Remove this comment to see the full error message
-bundledSchema.ancestor.definitions.pet =
-  // @ts-expect-error TS(2322): Type '{ title: string; type: string; properties: {... Remove this comment to see the full error message
-  bundledSchema.indirect.definitions.pet =
-  // @ts-expect-error TS(2322): Type '{ title: string; type: string; properties: {... Remove this comment to see the full error message
-  bundledSchema.indirectAncestor.definitions.pet =
-    bundledSchema.pet;
 
 export default bundledSchema;

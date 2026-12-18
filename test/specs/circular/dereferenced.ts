@@ -1,3 +1,32 @@
+import type parsedSchema from "./parsed.js";
+
+type Pet = typeof parsedSchema.ancestor.definitions.pet;
+
+// The links start out null until both sides of each cycle exist.
+interface Person {
+  title: string;
+  properties: { name: { type: string }; age: { type: string }; pet: Pet | null; spouse: Person | null };
+}
+
+interface Parent {
+  title: string;
+  properties: { name: { type: string }; children: { type: string; items: Child | null } };
+}
+
+interface Child {
+  title: string;
+  properties: { name: { type: string }; pet: Pet | null; parents: { type: string; items: Parent | null } };
+}
+
+interface RecursiveChild {
+  title: string;
+  properties: {
+    name: { type: string };
+    pet: Pet | null;
+    children: { type: string; description: string; items: RecursiveChild | null };
+  };
+}
+
 const dereferencedSchema = {
   self: {
     definitions: {
@@ -54,8 +83,8 @@ const dereferencedSchema = {
         person: {
           title: "person",
           properties: {
-            spouse: null,
-            pet: null,
+            spouse: null as Person | null,
+            pet: null as Pet | null,
             name: {
               type: "string",
             },
@@ -91,7 +120,7 @@ const dereferencedSchema = {
             spouse: {
               $ref: "#/definitions/person",
             },
-            pet: null,
+            pet: null as Pet | null,
             name: {
               type: "string",
             },
@@ -130,7 +159,7 @@ const dereferencedSchema = {
               type: "string",
             },
             children: {
-              items: null,
+              items: null as Child | null,
               type: "array",
             },
           },
@@ -139,10 +168,10 @@ const dereferencedSchema = {
           title: "child",
           properties: {
             parents: {
-              items: null,
+              items: null as Parent | null,
               type: "array",
             },
-            pet: null,
+            pet: null as Pet | null,
             name: {
               type: "string",
             },
@@ -192,7 +221,7 @@ const dereferencedSchema = {
               },
               type: "array",
             },
-            pet: null,
+            pet: null as Pet | null,
             name: {
               type: "string",
             },
@@ -227,7 +256,7 @@ const dereferencedSchema = {
             name: {
               type: "string",
             },
-            child: null,
+            child: null as RecursiveChild | null,
           },
         },
         child: {
@@ -236,9 +265,9 @@ const dereferencedSchema = {
             name: {
               type: "string",
             },
-            pet: null,
+            pet: null as Pet | null,
             children: {
-              items: null,
+              items: null as RecursiveChild | null,
               type: "array",
               description: "children",
             },
@@ -282,7 +311,7 @@ const dereferencedSchema = {
             name: {
               type: "string",
             },
-            pet: null,
+            pet: null as Pet | null,
             children: {
               items: {
                 $ref: "#/definitions/child",
@@ -313,47 +342,36 @@ const dereferencedSchema = {
   },
 };
 
-// @ts-expect-error TS(2322): Type '{ title: string; properties: { spouse: null;... Remove this comment to see the full error message
 dereferencedSchema.ancestor.fullyDereferenced.definitions.person.properties.spouse =
   dereferencedSchema.ancestor.fullyDereferenced.definitions.person;
 
-// @ts-expect-error TS(2322): Type '{ type: string; properties: { age: { type: s... Remove this comment to see the full error message
 dereferencedSchema.ancestor.fullyDereferenced.definitions.person.properties.pet =
   dereferencedSchema.ancestor.fullyDereferenced.definitions.pet;
 
-// @ts-expect-error TS(2322): Type '{ type: string; properties: { age: { type: s... Remove this comment to see the full error message
 dereferencedSchema.ancestor.ignoreCircular$Refs.definitions.person.properties.pet =
   dereferencedSchema.ancestor.ignoreCircular$Refs.definitions.pet;
 
-// @ts-expect-error TS(2322): Type '{ title: string; properties: { parents: { it... Remove this comment to see the full error message
 dereferencedSchema.indirect.fullyDereferenced.definitions.parent.properties.children.items =
   dereferencedSchema.indirect.fullyDereferenced.definitions.child;
 
-// @ts-expect-error TS(2322): Type '{ title: string; properties: { name: { type:... Remove this comment to see the full error message
 dereferencedSchema.indirect.fullyDereferenced.definitions.child.properties.parents.items =
   dereferencedSchema.indirect.fullyDereferenced.definitions.parent;
 
-// @ts-expect-error TS(2322): Type '{ type: string; properties: { age: { type: s... Remove this comment to see the full error message
 dereferencedSchema.indirect.fullyDereferenced.definitions.child.properties.pet =
   dereferencedSchema.indirect.fullyDereferenced.definitions.pet;
 
-// @ts-expect-error TS(2322): Type '{ type: string; properties: { age: { type: s... Remove this comment to see the full error message
 dereferencedSchema.indirect.ignoreCircular$Refs.definitions.child.properties.pet =
   dereferencedSchema.indirect.ignoreCircular$Refs.definitions.pet;
 
-// @ts-expect-error TS(2322): Type '{ title: string; properties: { name: { type:... Remove this comment to see the full error message
 dereferencedSchema.indirectAncestor.fullyDereferenced.definitions.parent.properties.child =
   dereferencedSchema.indirectAncestor.fullyDereferenced.definitions.child;
 
-// @ts-expect-error TS(2322): Type '{ title: string; properties: { name: { type:... Remove this comment to see the full error message
 dereferencedSchema.indirectAncestor.fullyDereferenced.definitions.child.properties.children.items =
   dereferencedSchema.indirectAncestor.fullyDereferenced.definitions.child;
 
-// @ts-expect-error TS(2322): Type '{ type: string; properties: { age: { type: s... Remove this comment to see the full error message
 dereferencedSchema.indirectAncestor.fullyDereferenced.definitions.child.properties.pet =
   dereferencedSchema.indirectAncestor.fullyDereferenced.definitions.pet;
 
-// @ts-expect-error TS(2322): Type '{ type: string; properties: { age: { type: s... Remove this comment to see the full error message
 dereferencedSchema.indirectAncestor.ignoreCircular$Refs.definitions.child.properties.pet =
   dereferencedSchema.indirectAncestor.ignoreCircular$Refs.definitions.pet;
 

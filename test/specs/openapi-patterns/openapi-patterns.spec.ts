@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import $RefParser from "../../../lib/index.js";
+import type { DereferencedFixture } from "../../utils/dereferenced-fixture.js";
 
 describe("OpenAPI 3.0 schema patterns", () => {
   describe("components/schemas with $ref composition", () => {
@@ -68,15 +69,15 @@ describe("OpenAPI 3.0 schema patterns", () => {
           },
         },
       },
-    };
+    } as const;
 
     it("should dereference allOf composition in components/schemas", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
       expect(result).to.equal(parser.schema);
 
       // Pet's allOf[0] should be dereferenced to the NewPet schema
-      const pet = (result as any).components.schemas.Pet;
+      const pet = result.components.schemas.Pet;
       expect(pet.allOf[0]).to.deep.equal({
         type: "object",
         required: ["name"],
@@ -87,18 +88,18 @@ describe("OpenAPI 3.0 schema patterns", () => {
       });
 
       // References from paths should resolve to same objects
-      const itemsSchema = (result as any).paths["/pets"].get.responses["200"].content["application/json"].schema.items;
-      expect(itemsSchema).to.equal((result as any).components.schemas.Pet);
+      const itemsSchema = result.paths["/pets"].get.responses["200"].content["application/json"].schema.items;
+      expect(itemsSchema).to.equal(result.components.schemas.Pet);
 
       expect(parser.$refs.circular).to.equal(false);
     });
 
     it("should bundle successfully", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<typeof schema>();
       const result = await parser.bundle(structuredClone(schema));
       expect(result).to.equal(parser.schema);
       // After bundling, all $refs should still be internal
-      const itemsRef = (result as any).paths["/pets"].get.responses["200"].content["application/json"].schema.items;
+      const itemsRef = result.paths["/pets"].get.responses["200"].content["application/json"].schema.items;
       expect(itemsRef.$ref).to.equal("#/components/schemas/Pet");
     });
   });
@@ -163,15 +164,15 @@ describe("OpenAPI 3.0 schema patterns", () => {
           ],
         },
       },
-    };
+    } as const;
 
     it("should dereference oneOf with shared base type via allOf", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
-      const circle = (result as any).definitions.Circle;
-      const rectangle = (result as any).definitions.Rectangle;
-      const triangle = (result as any).definitions.Triangle;
+      const circle = result.definitions.Circle;
+      const rectangle = result.definitions.Rectangle;
+      const triangle = result.definitions.Triangle;
 
       // All three shapes should share the same dereferenced Shape base
       expect(circle.allOf[0]).to.equal(rectangle.allOf[0]);
@@ -188,10 +189,10 @@ describe("OpenAPI 3.0 schema patterns", () => {
       });
 
       // oneOf items should be dereferenced
-      const shapeOneOf = (result as any).properties.shape.oneOf;
-      expect(shapeOneOf[0]).to.equal((result as any).definitions.Circle);
-      expect(shapeOneOf[1]).to.equal((result as any).definitions.Rectangle);
-      expect(shapeOneOf[2]).to.equal((result as any).definitions.Triangle);
+      const shapeOneOf = result.properties.shape.oneOf;
+      expect(shapeOneOf[0]).to.equal(result.definitions.Circle);
+      expect(shapeOneOf[1]).to.equal(result.definitions.Rectangle);
+      expect(shapeOneOf[2]).to.equal(result.definitions.Triangle);
     });
   });
 
@@ -225,20 +226,20 @@ describe("OpenAPI 3.0 schema patterns", () => {
           },
         },
       },
-    };
+    } as const;
 
     it("should dereference anyOf with nullable pattern", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
       // Address should be shared across all references
-      const ownerAddress = (result as any).properties.owner.anyOf[0];
-      expect(ownerAddress).to.equal((result as any).definitions.Person);
+      const ownerAddress = result.properties.owner.anyOf[0];
+      expect(ownerAddress).to.equal(result.definitions.Person);
 
-      const personAddress = (result as any).definitions.Person.properties.address.anyOf[0];
-      const topAddress = (result as any).properties.address.anyOf[0];
+      const personAddress = result.definitions.Person.properties.address.anyOf[0];
+      const topAddress = result.properties.address.anyOf[0];
       expect(personAddress).to.equal(topAddress);
-      expect(personAddress).to.equal((result as any).definitions.Address);
+      expect(personAddress).to.equal(result.definitions.Address);
     });
   });
 
@@ -300,27 +301,23 @@ describe("OpenAPI 3.0 schema patterns", () => {
           },
         },
       },
-    };
+    } as const;
 
     it("should dereference multi-level nested refs", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
-      const paginated = (result as any).components.schemas.PaginatedResponse;
+      const paginated = result.components.schemas.PaginatedResponse;
       // data.items should resolve to User
-      expect(paginated.properties.data.items).to.equal((result as any).components.schemas.User);
+      expect(paginated.properties.data.items).to.equal(result.components.schemas.User);
       // pagination should resolve to Pagination
-      expect(paginated.properties.pagination).to.equal((result as any).components.schemas.Pagination);
+      expect(paginated.properties.pagination).to.equal(result.components.schemas.Pagination);
       // error should resolve to Error
-      expect(paginated.properties.error).to.equal((result as any).components.schemas.Error);
+      expect(paginated.properties.error).to.equal(result.components.schemas.Error);
       // User.profile should resolve to UserProfile
-      expect((result as any).components.schemas.User.properties.profile).to.equal(
-        (result as any).components.schemas.UserProfile,
-      );
+      expect(result.components.schemas.User.properties.profile).to.equal(result.components.schemas.UserProfile);
       // Error.details.items should resolve to ErrorDetail
-      expect((result as any).components.schemas.Error.properties.details.items).to.equal(
-        (result as any).components.schemas.ErrorDetail,
-      );
+      expect(result.components.schemas.Error.properties.details.items).to.equal(result.components.schemas.ErrorDetail);
 
       expect(parser.$refs.circular).to.equal(false);
     });
@@ -345,13 +342,13 @@ describe("OpenAPI 3.0 schema patterns", () => {
           },
         },
       },
-    };
+    } as const;
 
     it("should merge sibling properties with dereferenced value", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
-      const pet = (result as any).properties.pet;
+      const pet = result.properties.pet;
       // Should have the original properties from the $ref target
       expect(pet.type).to.equal("object");
       expect(pet.properties.name).to.deep.equal({ type: "string" });

@@ -21,7 +21,7 @@ describe("Callback & Promise syntax", () => {
     return () =>
       new Promise<void>((resolve, reject) => {
         const parser = new $RefParser();
-        parser[method](path.rel("test/specs/internal/internal.yaml"), (err: any, result: any) => {
+        parser[method](path.rel("test/specs/internal/internal.yaml"), (err: Error | null, result?: unknown) => {
           try {
             expect(err).to.equal(null);
             expect(result).to.be.an("object");
@@ -42,8 +42,9 @@ describe("Callback & Promise syntax", () => {
   function testCallbackError(method: (typeof methods)[number]) {
     return () =>
       new Promise<void>((resolve, reject) => {
-        // @ts-ignore
-        $RefParser[method](path.rel("test/specs/invalid/invalid.yaml"), (err: any, result: any) => {
+        const invoke: (path: string, callback: (err: Error | null, result?: unknown) => void) => Promise<void> =
+          $RefParser[method];
+        invoke(path.rel("test/specs/invalid/invalid.yaml"), (err, result) => {
           try {
             expect(err).to.be.an.instanceOf(ParserError);
             expect(result).to.equal(undefined);
@@ -58,7 +59,7 @@ describe("Callback & Promise syntax", () => {
   function testPromiseSuccess(method: (typeof methods)[number]) {
     return function () {
       const parser = new $RefParser();
-      return parser[method](path.rel("test/specs/internal/internal.yaml")).then((result: any) => {
+      return parser[method](path.rel("test/specs/internal/internal.yaml")).then((result) => {
         expect(result).to.be.an("object");
 
         if (method === "resolve") {
@@ -73,10 +74,10 @@ describe("Callback & Promise syntax", () => {
   function testPromiseError(method: (typeof methods)[number]) {
     return async function () {
       try {
-        // @ts-ignore
-        await $RefParser[method](path.rel("test/specs/invalid/invalid.yaml"));
+        const invoke: (path: string) => Promise<unknown> = $RefParser[method];
+        await invoke(path.rel("test/specs/invalid/invalid.yaml"));
         helper.shouldNotGetCalled();
-      } catch (err: any) {
+      } catch (err) {
         expect(err).to.be.an.instanceOf(ParserError);
       }
     };

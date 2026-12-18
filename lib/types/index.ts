@@ -1,24 +1,30 @@
 import type {
   JSONSchema4,
   JSONSchema4Object,
+  JSONSchema4Type,
   JSONSchema6,
   JSONSchema6Object,
+  JSONSchema6Type,
   JSONSchema7,
   JSONSchema7Object,
+  JSONSchema7Type,
 } from "json-schema";
+import type { Callback } from "../util/maybe.js";
 import type $Refs from "../refs.js";
 import type { ParserOptions } from "../options.js";
 
 export type JSONSchema = JSONSchema4 | JSONSchema6 | JSONSchema7;
+/** The JSON values that can be assigned through a pointer. */
+export type JSONValue = JSONSchema4Type | JSONSchema6Type | JSONSchema7Type;
 export type JSONSchemaObject = JSONSchema4Object | JSONSchema6Object | JSONSchema7Object;
-export type SchemaCallback<S extends object = JSONSchema> = (
-  err: Error | null,
-  schema?: S | object | boolean | null,
-) => any;
-export type $RefsCallback<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>> = (
-  err: Error | null,
-  $refs?: $Refs<S, O>,
-) => any;
+/** A root pointer can target a scalar, including values returned by custom parsers. */
+export type Scalar = string | number | bigint | boolean | symbol | null | undefined;
+export type ResolvedSchema<S extends object> = S | Scalar;
+export type SchemaCallback<S extends object = JSONSchema> = Callback<S | boolean | null>;
+export type ResolvedSchemaCallback<S extends object = JSONSchema> = Callback<ResolvedSchema<S>>;
+export type $RefsCallback<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>> = Callback<
+  $Refs<S, O>
+>;
 
 /**
  * See https://apidevtools.com/json-schema-ref-parser/docs/options.html
@@ -58,12 +64,24 @@ export interface HTTPResolverOptions<S extends object = JSONSchema> extends Part
   maxContentLength?: number;
 }
 
+// Promises are objects too. Keep them out of the synchronous return type so
+// an async resolver has to produce valid contents. JSON Schema allows a
+// non-callable `then` keyword in conditional schemas.
+type ResolverData = string | Record<string, unknown> | (object & { then?: JSONSchema7["then"] });
+
+/** A successful callback supplies the same value as a synchronous or promised result. */
+export type PluginCallback<T> = (...args: [error: Error, data?: T | null] | [error: null, data: T]) => void;
+
+export type PluginMethod<S extends object, F extends FileInfo, T> =
+  | ((file: F, callback: PluginCallback<T>, $refs: $Refs<S>) => T | PromiseLike<T> | void)
+  | (T & (string | number | Buffer | Record<string, unknown> | readonly unknown[]));
+
 /**
  * JSON Schema `$Ref` Parser comes with built-in resolvers for HTTP and HTTPS URLs, as well as local filesystem paths (when running in Node.js). You can add your own custom resolvers to support additional protocols, or even replace any of the built-in resolvers with your own custom implementation.
  *
  * See https://apidevtools.com/json-schema-ref-parser/docs/plugins/resolvers.html
  */
-export interface ResolverOptions<S extends object = JSONSchema> {
+export interface ResolverOptions<S extends object = JSONSchema, Data extends string | object = ResolverData> {
   name?: string;
   /**
    * All resolvers have an order property, even the built-in resolvers. If you don't specify an order property, then your resolver will run last. Specifying `order: 1`, like we did in this example, will make your resolver run first. Or you can squeeze your resolver in-between some of the built-in resolvers. For example, `order: 101` would make it run after the file resolver, but before the HTTP resolver. You can see the order of all the built-in resolvers by looking at their source code.
@@ -82,16 +100,10 @@ export interface ResolverOptions<S extends object = JSONSchema> {
    *
    * Unlike the `canRead` function, the `read` method can also be asynchronous. This might be important if your resolver needs to read data from a database or some other external source. You can return your asynchronous value using either an ES6 Promise or a Node.js-style error-first callback. Of course, if your resolver has the ability to return its data synchronously, then that's fine too. Here are examples of all three approaches:
    */
-  read:
-    | string
-    | object
-    | ((
-        file: FileInfo,
-        callback?: (error: Error | null, data: string | null) => any,
-      ) => string | Buffer | S | Promise<string | Buffer | S>);
+  read: PluginMethod<S, FileInfo, Data>;
 }
 
-export interface Plugin {
+export interface Plugin<S extends object = JSONSchema, Result = unknown> {
   name?: string;
   /**
    * Parsers run in a specific order, relative to other parsers. For example, a parser with `order: 5` will run before a parser with `order: 10`. If a parser is unable to successfully parse a file, then the next parser is tried, until one succeeds or they all fail.
@@ -123,17 +135,14 @@ export interface Plugin {
    *
    * A regular expression can be used to match files by their full path. A string (or array of strings) can be used to match files by their file extension. Or a function can be used to perform more complex matching logic. See the custom parser docs for details.
    */
-  canParse?: boolean | RegExp | string | string[] | ((file: FileInfo) => boolean);
+  canParse?: boolean | RegExp | string | string[] | ((file: ResolvedFileInfo) => boolean);
 
   /**
    * This is where the real work of a parser happens. The `parse` method accepts the same file info object as the `canParse` function, but rather than returning a boolean value, the `parse` method should return a JavaScript representation of the file contents.  For our CSV parser, that is a two-dimensional array of lines and values.  For your parser, it might be an object, a string, a custom class, or anything else.
    *
    * Unlike the `canParse` function, the `parse` method can also be asynchronous. This might be important if your parser needs to retrieve data from a database or if it relies on an external HTTP service to return the parsed value.  You can return your asynchronous value via a [Promise](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise) or a Node.js-style error-first callback.  Here are examples of both approaches:
    */
-  parse:
-    | ((file: FileInfo, callback?: (error: Error | null, data: string | null) => any) => unknown | Promise<unknown>)
-    | number
-    | string;
+  parse: PluginMethod<S, ResolvedFileInfo, Result>;
 }
 
 /**
@@ -173,7 +182,12 @@ export interface FileInfo {
   extension: string;
 
   /**
-   * The raw file contents, in whatever form they were returned by the resolver that read the file.
+   * File contents are available after resolution. Built-in resolvers return buffers, and custom resolvers can also return strings or parsed objects.
    */
-  data: string | Buffer;
+  data?: string | object;
+}
+
+/** Resolver output is available to parsers, but not to resolvers. */
+export interface ResolvedFileInfo extends FileInfo {
+  data: string | object;
 }

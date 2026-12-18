@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import $RefParser from "../../../lib/index.js";
+import type { DereferencedFixture } from "../../utils/dereferenced-fixture.js";
 
 describe("JSON Schema Draft 7 advanced features", () => {
   describe("if/then/else with $ref", () => {
@@ -37,22 +38,22 @@ describe("JSON Schema Draft 7 advanced features", () => {
           required: ["street", "city", "companyName"],
         },
       },
-    };
+    } as const;
 
     it("should dereference if/then/else $refs", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
-      expect((result as any).then).to.equal((result as any).definitions.ResidentialAddress);
-      expect((result as any).else).to.equal((result as any).definitions.CommercialAddress);
+      expect(result.then).to.equal(result.definitions.ResidentialAddress);
+      expect(result.else).to.equal(result.definitions.CommercialAddress);
       expect(parser.$refs.circular).to.equal(false);
     });
 
     it("should bundle if/then/else $refs", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<typeof schema>();
       const result = await parser.bundle(structuredClone(schema));
-      expect((result as any).then.$ref).to.equal("#/definitions/ResidentialAddress");
-      expect((result as any).else.$ref).to.equal("#/definitions/CommercialAddress");
+      expect(result.then.$ref).to.equal("#/definitions/ResidentialAddress");
+      expect(result.else.$ref).to.equal("#/definitions/CommercialAddress");
     });
   });
 
@@ -86,21 +87,21 @@ describe("JSON Schema Draft 7 advanced features", () => {
           minLength: 1,
         },
       },
-    };
+    } as const;
 
     it("should dereference $defs with nested references", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
       // Top-level properties should resolve
-      expect((result as any).properties.name).to.equal((result as any).$defs.Name);
-      expect((result as any).properties.email).to.equal((result as any).$defs.Email);
-      expect((result as any).properties.role).to.equal((result as any).$defs.Role);
+      expect(result.properties.name).to.equal(result.$defs.Name);
+      expect(result.properties.email).to.equal(result.$defs.Email);
+      expect(result.properties.role).to.equal(result.$defs.Role);
 
       // Nested refs within $defs should resolve
-      const name = (result as any).$defs.Name;
-      expect(name.properties.first).to.equal((result as any).$defs.NonEmptyString);
-      expect(name.properties.last).to.equal((result as any).$defs.NonEmptyString);
+      const name = result.$defs.Name;
+      expect(name.properties.first).to.equal(result.$defs.NonEmptyString);
+      expect(name.properties.last).to.equal(result.$defs.NonEmptyString);
       expect(name.properties.first).to.deep.equal({ type: "string", minLength: 1 });
     });
   });
@@ -139,22 +140,22 @@ describe("JSON Schema Draft 7 advanced features", () => {
           ],
         },
       },
-    };
+    } as const;
 
     it("should dereference $refs in patternProperties", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
-      expect((result as any).patternProperties["^x-"]).to.equal((result as any).definitions.Extension);
-      expect((result as any).patternProperties["^[a-z]+$"]).to.equal((result as any).definitions.Field);
+      expect(result.patternProperties["^x-"]).to.equal(result.definitions.Extension);
+      expect(result.patternProperties["^[a-z]+$"]).to.equal(result.definitions.Field);
       expect(parser.$refs.circular).to.equal(false);
     });
 
     it("should dereference $ref in additionalProperties", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
-      expect((result as any).additionalProperties).to.equal((result as any).definitions.AnyValue);
+      expect(result.additionalProperties).to.equal(result.definitions.AnyValue);
     });
   });
 
@@ -184,15 +185,15 @@ describe("JSON Schema Draft 7 advanced features", () => {
           },
         },
       },
-    };
+    } as const;
 
     it("should dereference $refs in dependencies", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
-      expect((result as any).dependencies.creditCard).to.equal((result as any).definitions.BillingRequired);
+      expect(result.dependencies.creditCard).to.equal(result.definitions.BillingRequired);
       // billingAddress refs should share the same object
-      expect((result as any).properties.billingAddress).to.equal((result as any).definitions.Address);
+      expect(result.properties.billingAddress).to.equal(result.definitions.Address);
     });
   });
 
@@ -226,16 +227,16 @@ describe("JSON Schema Draft 7 advanced features", () => {
           minimum: 0,
         },
       },
-    };
+    } as const;
 
     it("should dereference tuple items with $refs", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
-      const items = (result as any).properties.coordinates.items;
-      expect(items[0]).to.equal((result as any).definitions.Latitude);
-      expect(items[1]).to.equal((result as any).definitions.Longitude);
-      expect(items[2]).to.equal((result as any).definitions.Altitude);
+      const items = result.properties.coordinates.items;
+      expect(items[0]).to.equal(result.definitions.Latitude);
+      expect(items[1]).to.equal(result.definitions.Longitude);
+      expect(items[2]).to.equal(result.definitions.Altitude);
       expect(items[0]).to.deep.equal({ type: "number", minimum: -90, maximum: 90 });
     });
   });
@@ -258,13 +259,13 @@ describe("JSON Schema Draft 7 advanced features", () => {
             },
           },
         },
-      };
+      } as const;
 
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
       // The Alias wraps Base via allOf
-      expect((result as any).definitions.Alias.allOf[0]).to.equal((result as any).definitions.Base);
+      expect(result.definitions.Alias.allOf[0]).to.equal(result.definitions.Base);
       expect(parser.$refs.circular).to.equal(false);
     });
 
@@ -288,12 +289,12 @@ describe("JSON Schema Draft 7 advanced features", () => {
             },
           },
         },
-      };
+      } as const;
 
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
-      expect((result as any).properties.firstName).to.deep.equal({
+      expect(result.properties.firstName).to.deep.equal({
         type: "string",
         minLength: 1,
       });
@@ -323,11 +324,11 @@ describe("JSON Schema Draft 7 advanced features", () => {
             format: "uri",
           },
         },
-      };
+      } as const;
 
-      const parser = new $RefParser();
+      const parser = new $RefParser<typeof schema>();
       const result = await parser.bundle(structuredClone(schema));
-      expect(Object.keys((result as any).definitions)).to.have.lengthOf(3);
+      expect(Object.keys(result.definitions)).to.have.lengthOf(3);
     });
   });
 
@@ -352,18 +353,18 @@ describe("JSON Schema Draft 7 advanced features", () => {
           enum: ["low", "medium", "high", "critical"],
         },
       },
-    };
+    } as const;
 
     it("should dereference allOf with $ref and non-$ref items", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
-      const statusAllOf = (result as any).properties.status.allOf;
-      expect(statusAllOf[0]).to.equal((result as any).definitions.StatusEnum);
+      const statusAllOf = result.properties.status.allOf;
+      expect(statusAllOf[0]).to.equal(result.definitions.StatusEnum);
       expect(statusAllOf[1]).to.deep.equal({ description: "The current status" });
 
-      const priorityAllOf = (result as any).properties.priority.allOf;
-      expect(priorityAllOf[0]).to.equal((result as any).definitions.PriorityConst);
+      const priorityAllOf = result.properties.priority.allOf;
+      expect(priorityAllOf[0]).to.equal(result.definitions.PriorityConst);
       expect(priorityAllOf[1]).to.deep.equal({ default: "medium" });
     });
   });
@@ -397,13 +398,13 @@ describe("JSON Schema Draft 7 advanced features", () => {
           },
         },
       },
-    };
+    } as const;
 
     it("should dereference $refs pointing to nested $defs", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
-      const config = (result as any).properties.config;
+      const config = result.properties.config;
       expect(config.properties.database).to.equal(config.$defs.DatabaseConfig);
       expect(config.properties.cache).to.equal(config.$defs.CacheConfig);
       expect(config.properties.database.properties.host).to.deep.equal({ type: "string" });
@@ -421,14 +422,14 @@ describe("JSON Schema Draft 7 advanced features", () => {
           maxLength: 64,
         },
       },
-    };
+    } as const;
 
     it("should dereference propertyNames $ref", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
-      expect((result as any).propertyNames).to.equal((result as any).definitions.ValidKey);
-      expect((result as any).propertyNames).to.deep.equal({
+      expect(result.propertyNames).to.equal(result.definitions.ValidKey);
+      expect(result.propertyNames).to.deep.equal({
         type: "string",
         pattern: "^[a-zA-Z_][a-zA-Z0-9_]*$",
         maxLength: 64,

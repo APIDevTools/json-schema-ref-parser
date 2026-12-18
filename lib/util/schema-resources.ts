@@ -1,4 +1,5 @@
 import * as url from "./url.js";
+import { isObject } from "./object.js";
 import type { ParserOptions } from "../options.js";
 import type { JSONSchema } from "../index.js";
 import type $Refs from "../refs.js";
@@ -12,7 +13,7 @@ export function getSchemaBasePath(basePath: string, value: unknown, legacyId?: L
 }
 
 export function usesDynamicIdScope(value: unknown) {
-  if (!value || typeof value !== "object" || ArrayBuffer.isView(value)) {
+  if (!isObject(value) || ArrayBuffer.isView(value)) {
     return false;
   }
 
@@ -22,7 +23,7 @@ export function usesDynamicIdScope(value: unknown) {
     return true;
   }
 
-  const schema = (value as { $schema?: unknown }).$schema;
+  const schema = value.$schema;
   if (
     typeof schema === "string" &&
     (schema.includes("draft-04/") ||
@@ -35,7 +36,7 @@ export function usesDynamicIdScope(value: unknown) {
     return true;
   }
 
-  const openapi = (value as { openapi?: unknown }).openapi;
+  const openapi = value.openapi;
   return typeof openapi === "string" && /^3\.1(?:\.|$)/.test(openapi);
 }
 
@@ -43,7 +44,7 @@ export function registerSchemaResources<S extends object = JSONSchema, O extends
   $refs: $Refs<S, O>,
   basePath: string,
   value: unknown,
-  pathType?: string | unknown,
+  pathType?: string,
   dynamicIdScope = false,
 ) {
   if (!dynamicIdScope) {
@@ -52,7 +53,7 @@ export function registerSchemaResources<S extends object = JSONSchema, O extends
 
   walkSchema(value, basePath, dynamicIdScope, (node, sourcePath, scopeBase, legacyId, parentBase) => {
     if (scopeBase !== parentBase) {
-      $refs._addAlias(scopeBase, node as S, pathType, dynamicIdScope, legacyId, sourcePath);
+      $refs._addAlias(scopeBase, node, pathType, dynamicIdScope, legacyId, sourcePath);
     }
   });
 }
@@ -68,7 +69,7 @@ export function walkSchema(
   // A relative $id can change the scope on every turn around an object cycle.
   const parents = dynamicIdScope ? new Set<object>() : undefined;
 
-  function visit(node: object, path: string, parentBase: string, inheritedLegacyId?: LegacyIdScope) {
+  function visit(node: Record<string, unknown>, path: string, parentBase: string, inheritedLegacyId?: LegacyIdScope) {
     if (parents?.has(node)) {
       return;
     }
@@ -88,31 +89,30 @@ export function walkSchema(
     onObject(node, path, scopeBase, legacyId, parentBase);
 
     for (const key of Object.keys(node)) {
-      const child = (node as Record<string, unknown>)[key];
-      if (child && typeof child === "object" && !ArrayBuffer.isView(child)) {
+      const child = node[key];
+      if (isObject(child) && !ArrayBuffer.isView(child)) {
         visit(child, path + "/" + url.encodePointerToken(key), scopeBase, legacyId);
       }
     }
     parents?.delete(node);
   }
 
-  if (value && typeof value === "object" && !ArrayBuffer.isView(value)) {
+  if (isObject(value) && !ArrayBuffer.isView(value)) {
     visit(value, basePath + "#", basePath);
   }
 }
 
 export function getSchemaId(value: unknown, inheritedLegacyId?: LegacyIdScope): string | undefined {
-  if (!value || typeof value !== "object") {
+  if (!isObject(value)) {
     return undefined;
   }
 
   const legacyId = getSchemaIdMode(value, inheritedLegacyId);
-  const node = value as { id?: unknown; $id?: unknown; $ref?: unknown };
-  const schemaId = legacyId === "draft-04" ? node.id : node.$id;
+  const schemaId = legacyId === "draft-04" ? value.id : value.$id;
   if (typeof schemaId === "string" && schemaId.length > 0) {
     // A document has no inherited scope. Keep its declared retrieval base
     // for compatibility, even when the document itself is a reference.
-    if (inheritedLegacyId !== undefined && legacyId && typeof node.$ref === "string" && node.$ref.length > 0) {
+    if (inheritedLegacyId !== undefined && legacyId && typeof value.$ref === "string" && value.$ref.length > 0) {
       return undefined;
     }
     return schemaId;
@@ -122,11 +122,11 @@ export function getSchemaId(value: unknown, inheritedLegacyId?: LegacyIdScope): 
 }
 
 export function getSchemaIdMode(value: unknown, inheritedLegacyId: LegacyIdScope = false): LegacyIdScope {
-  if (!value || typeof value !== "object") {
+  if (!isObject(value)) {
     return inheritedLegacyId;
   }
 
-  const schema = (value as { $schema?: unknown }).$schema;
+  const schema = value.$schema;
   if (typeof schema === "string") {
     if (schema.includes("draft-04/")) {
       return "draft-04";
@@ -142,7 +142,7 @@ export function getSchemaIdMode(value: unknown, inheritedLegacyId: LegacyIdScope
     }
   }
 
-  const openapi = (value as { openapi?: unknown }).openapi;
+  const openapi = value.openapi;
   if (typeof openapi === "string" && /^3\.1(?:\.|$)/.test(openapi)) {
     return false;
   }

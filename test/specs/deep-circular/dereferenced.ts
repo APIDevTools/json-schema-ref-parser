@@ -31,6 +31,8 @@ const name = {
   title: "name",
 };
 
+const lastLevelProperties: { name: typeof name; level30?: typeof dereferencedSchema } = { name };
+
 const dereferencedSchema = {
   title: "Deep Schema",
   type: "object",
@@ -180,9 +182,7 @@ const dereferencedSchema = {
                                                                                                                                 ],
                                                                                                                               type: "object",
                                                                                                                               properties:
-                                                                                                                                {
-                                                                                                                                  name,
-                                                                                                                                },
+                                                                                                                                lastLevelProperties,
                                                                                                                             },
                                                                                                                           name,
                                                                                                                         },
@@ -263,8 +263,6 @@ const dereferencedSchema = {
   },
 };
 
-// @ts-expect-error TS(2339): Property 'level30' does not exist on type '{ name:... Remove this comment to see the full error message
-dereferencedSchema.properties.level1.properties.level2.properties.level3.properties.level4.properties.level5.properties.level6.properties.level7.properties.level8.properties.level9.properties.level10.properties.level11.properties.level12.properties.level13.properties.level14.properties.level15.properties.level16.properties.level17.properties.level18.properties.level19.properties.level20.properties.level21.properties.level22.properties.level23.properties.level24.properties.level25.properties.level26.properties.level27.properties.level28.properties.level29.properties.level30 =
-  dereferencedSchema;
+lastLevelProperties.level30 = dereferencedSchema;
 
 export default dereferencedSchema;

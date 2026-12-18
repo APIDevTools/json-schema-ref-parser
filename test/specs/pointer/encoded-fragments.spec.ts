@@ -2,6 +2,16 @@ import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import Pointer from "../../../lib/pointer.js";
 
+interface ResolvedFragment<T = { type: string }> {
+  definitions: Record<string, T>;
+  value: T;
+}
+
+interface RecursiveNode {
+  type: string;
+  properties: { self: RecursiveNode };
+}
+
 describe("encoded pointer fragments", () => {
   it.each(["%2F", "%2f"])("recognizes an encoded leading separator %s", async (separator) => {
     const schema = {
@@ -9,7 +19,7 @@ describe("encoded pointer fragments", () => {
       value: { $ref: `#${separator}definitions/foo` },
     };
 
-    const result = await $RefParser.dereference(schema);
+    const result = await $RefParser.dereference<ResolvedFragment>(schema);
 
     expect(result.value).toBe(result.definitions.foo);
   });
@@ -24,7 +34,9 @@ describe("encoded pointer fragments", () => {
       };
 
       const bundled = await $RefParser.bundle(base, schema, { bundle: { optimizeInternalRefs } });
-      const result = await $RefParser.dereference(base, bundled, { resolve: { http: false, file: false } });
+      const result = await $RefParser.dereference<ResolvedFragment>(base, bundled, {
+        resolve: { http: false, file: false },
+      });
 
       expect(result.value).toBe(result.definitions.foo);
     },
@@ -36,7 +48,7 @@ describe("encoded pointer fragments", () => {
       value: { $ref: "#/definitions/%2541" },
     };
 
-    const result = await $RefParser.dereference(schema);
+    const result = await $RefParser.dereference<ResolvedFragment>(schema);
 
     expect(result.value).toEqual({ type: "string" });
   });
@@ -54,7 +66,7 @@ describe("encoded pointer fragments", () => {
       refs.set(Pointer.join(pointer, "title"), "Updated");
       expect(refs.get(Pointer.join(pointer, "title"))).toBe("Updated");
 
-      const result = await $RefParser.dereference(schema);
+      const result = await $RefParser.dereference<ResolvedFragment>(schema);
       expect(result.value).toBe(target);
     },
   );
@@ -66,7 +78,7 @@ describe("encoded pointer fragments", () => {
       value: { $ref: "#/alias" },
     };
 
-    const result = await $RefParser.dereference(schema);
+    const result = await $RefParser.dereference<ResolvedFragment>(schema);
 
     expect(result.value).toBe(result.definitions["%41"]);
   });
@@ -78,7 +90,7 @@ describe("encoded pointer fragments", () => {
     };
 
     const bundled = await $RefParser.bundle(schema);
-    const result = await $RefParser.dereference(bundled);
+    const result = await $RefParser.dereference<ResolvedFragment>(bundled);
 
     expect(result.value).toBe(result.definitions["%41"]);
   });
@@ -90,7 +102,7 @@ describe("encoded pointer fragments", () => {
       alias: { $ref: "#/definitions" },
       value: { $ref: Pointer.join("#/alias", key) },
     });
-    const parser = new $RefParser();
+    const parser = new $RefParser<ResolvedFragment<RecursiveNode>>();
     const result = await parser.dereference(createSchema());
 
     expect(parser.$refs.circular).toBe(true);

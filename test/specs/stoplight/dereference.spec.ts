@@ -137,7 +137,7 @@ describe("references across document boundaries", () => {
 
     expect(parser.$refs.circular).toBe(true);
     expect(parser.$refs.get("#/oneOf/0")).toHaveProperty("$ref");
-    const serialized: typeof input = JSON.parse(JSON.stringify(first));
+    const serialized: unknown = JSON.parse(JSON.stringify(first));
     const second = await parser.dereference(root, serialized, { resolve });
     expect(parser.$refs.circular).toBe(true);
     expect(second.oneOf).toEqual(first.oneOf);

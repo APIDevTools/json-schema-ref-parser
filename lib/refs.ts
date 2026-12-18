@@ -1,6 +1,6 @@
 import $Ref from "./ref.js";
 import * as url from "./util/url.js";
-import type { JSONSchema4Type, JSONSchema6Type, JSONSchema7Type } from "json-schema";
+import type { JSONValue } from "./types/index.js";
 import type { ParserOptions } from "./options.js";
 import convertPathToPosix from "./util/convert-path-to-posix.js";
 import type { JSONSchema } from "./index.js";
@@ -22,7 +22,7 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
    *
    * See https://apidevtools.com/json-schema-ref-parser/docs/refs.html#circular
    */
-  public circular: boolean;
+  public circular = false;
 
   /**
    * Returns the paths/URLs of all the files in your schema (including the main schema file).
@@ -39,19 +39,19 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
   }
 
   /**
-   * Returns a map of paths/URLs and their correspond values.
+   * Returns a map of paths/URLs to their resolved values. Each document can have a different parser and shape.
    *
    * See https://apidevtools.com/json-schema-ref-parser/docs/refs.html#valuestypes
    *
    * @param types (optional) Optionally only return values from certain locations ("file", "http", etc.)
    */
-  values(...types: (string | string[])[]): S {
+  values(...types: (string | string[])[]): Record<string, unknown> {
     const $refs = this._$refs;
     const paths = getPaths($refs, types.flat());
-    return paths.reduce<Record<string, any>>((obj, path) => {
+    return paths.reduce<Record<string, unknown>>((obj, path) => {
       obj[convertPathToPosix(path.decoded)] = $refs[path.encoded].value;
       return obj;
-    }, {}) as S;
+    }, {});
   }
 
   /**
@@ -81,9 +81,9 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
    *
    * @param path - The path being resolved, with a JSON pointer in the hash
    * @param [options]
-   * @returns - Returns the resolved value
+   * @returns The value at this pointer. Narrow it before use, since custom parsers can return arbitrary values.
    */
-  get(path: string, options?: O): JSONSchema4Type | JSONSchema6Type | JSONSchema7Type | undefined {
+  get(path: string, options?: O): unknown {
     return this._resolve(path, "", options)?.value;
   }
 
@@ -93,8 +93,8 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
    * @param path The JSON Reference path, optionally with a JSON Pointer in the hash
    * @param value The value to assign. Can be anything (object, string, number, etc.)
    */
-  set(path: string, value: JSONSchema4Type | JSONSchema6Type | JSONSchema7Type) {
-    const absPath = url.resolve(this._root$Ref.path!, path);
+  set(path: string, value: JSONValue) {
+    const absPath = url.resolve(this._getRoot().path, path);
     const $ref = this._getRef(absPath);
 
     if (!$ref) {
@@ -111,7 +111,7 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
    * @protected
    */
   _get$Ref(path: string) {
-    path = url.resolve(this._root$Ref.path!, path);
+    path = url.resolve(this._getRoot().path, path);
     return this._getRef(path);
   }
 
@@ -123,8 +123,7 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
   _add(path: string) {
     const withoutHash = url.stripHash(path);
 
-    const $ref = new $Ref<S, O>(this);
-    $ref.path = withoutHash;
+    const $ref = new $Ref<S, O>(this, withoutHash);
 
     this._$refs[withoutHash] = $ref;
     this._root$Ref = this._root$Ref || $ref;
@@ -134,8 +133,8 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
 
   _addAlias(
     path: string,
-    value: S,
-    pathType?: string | unknown,
+    value: object,
+    pathType?: string,
     dynamicIdScope = false,
     legacyIdScope: LegacyIdScope = false,
     sourcePath?: string,
@@ -146,8 +145,7 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
       return this._$refs[withoutHash] || this._aliases[withoutHash];
     }
 
-    const $ref = new $Ref<S, O>(this);
-    $ref.path = withoutHash;
+    const $ref = new $Ref<S, O>(this, withoutHash);
     $ref.pathType = pathType;
     $ref.value = value;
     $ref.dynamicIdScope = dynamicIdScope;
@@ -176,7 +174,7 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
     visitedRefPaths?: Set<string>,
     resolveFinalReference = true,
   ) {
-    const absPath = url.resolve(this._root$Ref.path!, path);
+    const absPath = url.resolve(this._getRoot().path, path);
     const $ref = this._getRef(absPath);
 
     if (!$ref) {
@@ -202,36 +200,15 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
    * @type {$Ref}
    * @protected
    */
-  _root$Ref: $Ref<S, O>;
+  _root$Ref: $Ref<S, O> | null = null;
 
-  constructor() {
-    /**
-     * Indicates whether the schema contains any circular references.
-     *
-     * @type {boolean}
-     */
-    this.circular = false;
-
-    this._$refs = {};
-    this._aliases = {};
-
-    // @ts-ignore
-    this._root$Ref = null;
+  /** Operations that resolve paths require a registered root document. */
+  _getRoot(): $Ref<S, O> {
+    if (!this._root$Ref) {
+      throw new Error("No root document has been registered.");
+    }
+    return this._root$Ref;
   }
-
-  /**
-   * Returns the paths of all the files/URLs that are referenced by the JSON schema,
-   * including the schema itself.
-   *
-   * @param [types] - Only return paths of the given types ("file", "http", etc.)
-   * @returns
-   */
-  /**
-   * Returns the map of JSON references and their resolved values.
-   *
-   * @param [types] - Only return references of the given types ("file", "http", etc.)
-   * @returns
-   */
 
   /**
    * Returns a POJO (plain old JavaScript object) for serialization as JSON.
@@ -240,7 +217,7 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
    */
   toJSON = () => this.values();
 
-  private _getRef(path: string) {
+  private _getRef(path: string): $Ref<S, O> | undefined {
     const withoutHash = url.stripHash(path);
     return this._$refs[withoutHash] || this._aliases[withoutHash];
   }
@@ -260,10 +237,10 @@ function getPaths<S extends object = JSONSchema, O extends ParserOptions<S> = Pa
   let paths = Object.keys($refs);
 
   // Filter the paths by type
-  types = Array.isArray(types[0]) ? types[0] : Array.prototype.slice.call(types);
   if (types.length > 0 && types[0]) {
     paths = paths.filter((key) => {
-      return types.includes($refs[key].pathType as string);
+      const type = $refs[key].pathType;
+      return type !== undefined && types.includes(type);
     });
   }
 

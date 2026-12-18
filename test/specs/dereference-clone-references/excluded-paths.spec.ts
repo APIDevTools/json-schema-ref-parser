@@ -13,7 +13,9 @@ describe("cloned references with path exclusions", () => {
         const input = definitionFirst ? { payload, target, ...aliases } : { ...aliases, payload, target };
         const original = structuredClone(input);
 
-        type Expanded = { nested: { item: typeof target } };
+        interface Expanded {
+          nested: { item: typeof target };
+        }
         const result = await $RefParser.dereference<{
           partial: typeof payload;
           full: Expanded;
@@ -108,6 +110,26 @@ describe("cloned references with path exclusions", () => {
     expect(result.skipped).toEqual({ $ref: "loop.json#/a" });
     expect(result.first.$ref).toBe("mem://schemas/loop.json#/a");
     expect(result.last).toBe(result.first);
+  });
+
+  it("reports a shared field once per clone even when it resolves to null", async () => {
+    const item = { prop: { $ref: "#/value" } };
+    const input = { alias: { $ref: "#/target" }, target: { first: item, second: item }, value: null };
+    const paths: string[] = [];
+    const result = await $RefParser.dereference<{ alias: { first: { prop: null }; second: { prop: null } } }>(input, {
+      dereference: {
+        cloneReferences: true,
+        circular: "ignore",
+        excludedPathMatcher: () => false,
+        onDereference(path) {
+          paths.push(path);
+        },
+      },
+    });
+
+    expect(result.alias.first).toBe(result.alias.second);
+    expect(result.alias.first.prop).toBeNull();
+    expect(paths).toEqual(["#/value", "#/target", "#/value"]);
   });
 
   it("passes the actual cloned parent and replacement to callbacks for included array entries", async () => {

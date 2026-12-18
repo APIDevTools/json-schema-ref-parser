@@ -11,7 +11,7 @@ describe("JSON pointer own properties", () => {
   });
 
   it("resolves explicitly defined properties with names shared by Object.prototype", async () => {
-    const schema = JSON.parse('{"constructor":{"type":"string"},"toString":false,"__proto__":null}');
+    const schema = { constructor: { type: "string" }, toString: false, ["__proto__"]: null };
     const refs = await $RefParser.resolve(schema);
 
     expect(refs.get("#/constructor")).toBe(schema.constructor);
@@ -20,7 +20,7 @@ describe("JSON pointer own properties", () => {
   });
 
   it("does not resolve inherited null values or slash-containing properties", async () => {
-    const schema = Object.create({ missing: null, "missing/child": { type: "string" } });
+    const schema: object = Object.create({ missing: null, "missing/child": { type: "string" } });
     const refs = await $RefParser.resolve(schema);
 
     expect(refs.exists("#/missing")).toBe(false);
@@ -29,7 +29,7 @@ describe("JSON pointer own properties", () => {
 
   it("creates an own parent when setting a path with an inherited parent", async () => {
     const inherited = { type: "string" };
-    const schema = Object.create({ properties: inherited });
+    const schema: { properties: { type?: string; title?: string } } = Object.create({ properties: inherited });
     const refs = await $RefParser.resolve(schema);
 
     refs.set("#/properties/title", "Example");

@@ -1,5 +1,8 @@
 import { getSchemaBasePath, getSchemaIdMode, type LegacyIdScope } from "./schema-resources.js";
+import { isObject } from "./object.js";
 import { encodePointerToken } from "./url.js";
+
+export { isObject };
 
 /** The original URI scope of one value, independent of where a merge places it. */
 export interface ReferenceLocation {
@@ -120,8 +123,4 @@ export function locateMergedValue(
   }
   locations.set(value, location);
   return location;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object";
 }

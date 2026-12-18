@@ -1,5 +1,4 @@
-import { describe, it } from "vitest";
-import { expect } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import { JSONParserErrorGroup, MissingPointerError } from "../../../lib/util/errors.js";
 import helper from "../../utils/helper.js";
@@ -11,8 +10,7 @@ describe("Schema with missing pointers", () => {
       await $RefParser.dereference({ foo: { $ref: "#/baz" } });
       helper.shouldNotGetCalled();
     } catch (err) {
-      expect(err).to.be.an.instanceOf(MissingPointerError);
-      // @ts-expect-error TS(2571): Object is of type 'unknown'.
+      assert.instanceOf(err, MissingPointerError);
       expect(err.message).to.contain('Token "baz" does not exist.');
     }
   });
@@ -24,8 +22,7 @@ describe("Schema with missing pointers", () => {
       });
       helper.shouldNotGetCalled();
     } catch (err) {
-      expect(err).to.be.an.instanceOf(MissingPointerError);
-      // @ts-expect-error TS(2571): Object is of type 'unknown'.
+      assert.instanceOf(err, MissingPointerError);
       expect(err.message).to.contain('Missing $ref pointer "#/external". Token "external" does not exist.');
     }
   });
@@ -37,14 +34,10 @@ describe("Schema with missing pointers", () => {
         await parser.dereference({ foo: { $ref: "#/baz" } }, { continueOnError: true });
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.instanceof(JSONParserErrorGroup);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, JSONParserErrorGroup);
         expect(err.files).to.equal(parser);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
-        expect(err.files.$refs._root$Ref.value).to.deep.equal({ foo: null });
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        expect(err.files.$refs._root$Ref?.value).to.deep.equal({ foo: null });
         expect(err.message).to.have.string("1 error occurred while reading '");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.errors).to.containSubset([
           {
             name: MissingPointerError.name,
@@ -65,25 +58,21 @@ describe("Schema with missing pointers", () => {
         );
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.instanceof(JSONParserErrorGroup);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, JSONParserErrorGroup);
         expect(err.files).to.equal(parser);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
-        expect(err.files.$refs._root$Ref.value).to.deep.equal({
+        expect(err.files.$refs._root$Ref?.value).to.deep.equal({
           foo: {
             internal1: null,
             internal2: null,
           },
         });
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.have.string("1 error occurred while reading '");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.errors).to.containSubset([
           {
             name: MissingPointerError.name,
             message: 'Missing $ref pointer "#/external". Token "external" does not exist.',
             path: ["internal2"],
-            source: (message: any) =>
+            source: (message: string) =>
               message.endsWith("missing-pointers/external-from-internal.yaml") ||
               message.startsWith("http://localhost"),
           },
@@ -99,8 +88,8 @@ describe("Schema with missing pointers", () => {
           { continueOnError: true },
         );
         helper.shouldNotGetCalled();
-      } catch (err: any) {
-        expect(err).to.be.instanceof(JSONParserErrorGroup);
+      } catch (err) {
+        assert.instanceOf(err, JSONParserErrorGroup);
         expect(err.files).to.equal(parser);
         expect(err.message).to.have.string("1 error occurred while reading '");
         expect(err.errors).to.containSubset([

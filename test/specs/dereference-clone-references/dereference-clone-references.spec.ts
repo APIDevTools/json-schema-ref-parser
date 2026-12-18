@@ -1,10 +1,18 @@
 import { describe, it, expect } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import path from "../../utils/path.js";
+import type { CircularOneOf } from "../circular-oneof/types.js";
+
+interface SharedSchema {
+  properties: Record<"first" | "second", { type: string; "x-custom"?: string }>;
+}
 
 describe("dereference.cloneReferences (issue #349)", () => {
   it("preserves circular targets that were already visited before the reference", async () => {
-    const result = await $RefParser.dereference(
+    interface Target {
+      properties: { self: Target };
+    }
+    const result = await $RefParser.dereference<{ $defs: { target: Target }; value: Target }>(
       {
         $defs: { target: { properties: { self: { $ref: "#/$defs/target" } } } },
         value: { $ref: "#/$defs/target" },
@@ -17,7 +25,7 @@ describe("dereference.cloneReferences (issue #349)", () => {
   });
 
   it("should share references by default", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<SharedSchema>();
     const schema = await parser.dereference(path.rel("test/specs/dereference-clone-references/schema.json"));
 
     // By default, both properties should point to the same object
@@ -29,7 +37,7 @@ describe("dereference.cloneReferences (issue #349)", () => {
   });
 
   it("should clone references when cloneReferences is true", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<SharedSchema>();
     const schema = await parser.dereference(path.rel("test/specs/dereference-clone-references/schema.json"), {
       dereference: { cloneReferences: true },
     });
@@ -44,7 +52,7 @@ describe("dereference.cloneReferences (issue #349)", () => {
   });
 
   it("should preserve circular references even with cloneReferences", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<CircularOneOf>();
     const schema = await parser.dereference(path.rel("test/specs/circular-oneof/schema.json"), {
       dereference: { cloneReferences: true },
     });

@@ -9,11 +9,10 @@ import dereferencedSchema from "./dereferenced.js";
 import bundledSchema from "./bundled.js";
 
 import { expect } from "vitest";
-import type { JSONSchema } from "../../../lib/types";
 
 describe("Object sources with file paths", () => {
   it("should dereference a single object", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<typeof internalRefsDereferencedSchema>();
     const schema = await parser.dereference(
       // This file doesn't actually need to exist. But its path will be used to resolve external $refs
       path.abs("path/that/does/not/exist.yaml"),
@@ -29,27 +28,21 @@ describe("Object sources with file paths", () => {
     expect(parser.$refs.paths()).to.have.same.members(expectedPaths);
     expect(parser.$refs.values()).to.have.keys(expectedPaths);
     // Reference equality
-    // @ts-expect-error TS(2339): Property 'properties' does not exist on type 'void... Remove this comment to see the full error message
     expect(schema.properties.name).to.equal(schema.definitions.name);
-    // @ts-expect-error TS(2339): Property 'definitions' does not exist on type 'voi... Remove this comment to see the full error message
     expect(schema.definitions.requiredString)
-      // @ts-expect-error TS(2339): Property 'definitions' does not exist on type 'voi... Remove this comment to see the full error message
       .to.equal(schema.definitions.name.properties.first)
-      // @ts-expect-error TS(2339): Property 'definitions' does not exist on type 'voi... Remove this comment to see the full error message
       .to.equal(schema.definitions.name.properties.last)
-      // @ts-expect-error TS(2339): Property 'properties' does not exist on type 'void... Remove this comment to see the full error message
       .to.equal(schema.properties.name.properties.first)
-      // @ts-expect-error TS(2339): Property 'properties' does not exist on type 'void... Remove this comment to see the full error message
       .to.equal(schema.properties.name.properties.last);
   });
 
   it("should dereference an object that references external files", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<typeof dereferencedSchema>();
     const schema = await parser.dereference(
       // This file doesn't actually need to exist. But its path will be used to resolve external $refs
       path.abs("test/specs/object-source-with-path/schema-file-that-does-not-exist.yaml"),
       // This schema object contains external $refs
-      helper.cloneDeep(parsedSchema.schema) as JSONSchema,
+      helper.cloneDeep(parsedSchema.schema),
       // An options object MUST be passed (even if it's empty)
       {},
     );
@@ -66,17 +59,11 @@ describe("Object sources with file paths", () => {
     expect(parser.$refs.paths()).to.have.same.members(expectedPaths);
     expect(parser.$refs.values()).to.have.keys(expectedPaths);
     // Reference equality
-    // @ts-expect-error TS(2339): Property 'properties' does not exist on type 'void... Remove this comment to see the full error message
     expect(schema.properties.name).to.equal(schema.definitions.name);
-    // @ts-expect-error TS(2339): Property 'definitions' does not exist on type 'voi... Remove this comment to see the full error message
     expect(schema.definitions.requiredString)
-      // @ts-expect-error TS(2339): Property 'definitions' does not exist on type 'voi... Remove this comment to see the full error message
       .to.equal(schema.definitions.name.properties.first)
-      // @ts-expect-error TS(2339): Property 'definitions' does not exist on type 'voi... Remove this comment to see the full error message
       .to.equal(schema.definitions.name.properties.last)
-      // @ts-expect-error TS(2339): Property 'properties' does not exist on type 'void... Remove this comment to see the full error message
       .to.equal(schema.properties.name.properties.first)
-      // @ts-expect-error TS(2339): Property 'properties' does not exist on type 'void... Remove this comment to see the full error message
       .to.equal(schema.properties.name.properties.last);
     // The "circular" flag should NOT be set
     expect(parser.$refs.circular).to.equal(false);

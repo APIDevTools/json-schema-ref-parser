@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import $RefParser from "../../../lib/index.js";
+import type { DereferencedFixture } from "../../utils/dereferenced-fixture.js";
 
 describe("Complex schema composition patterns", () => {
   describe("diamond dependency pattern", () => {
@@ -51,23 +52,23 @@ describe("Complex schema composition patterns", () => {
           ],
         },
       },
-    };
+    } as const;
 
     it("should dereference diamond inheritance pattern", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
       // Both Named and Timestamped extend Base, and FullEntity extends both
-      const base = (result as any).definitions.Base;
-      const named = (result as any).definitions.Named;
-      const timestamped = (result as any).definitions.Timestamped;
+      const base = result.definitions.Base;
+      const named = result.definitions.Named;
+      const timestamped = result.definitions.Timestamped;
 
       // Named and Timestamped should both reference the same Base
       expect(named.allOf[0]).to.equal(base);
       expect(timestamped.allOf[0]).to.equal(base);
 
       // FullEntity's allOf should reference Named and Timestamped
-      const fullEntity = (result as any).definitions.FullEntity;
+      const fullEntity = result.definitions.FullEntity;
       expect(fullEntity.allOf[0]).to.equal(named);
       expect(fullEntity.allOf[1]).to.equal(timestamped);
 
@@ -234,37 +235,37 @@ describe("Complex schema composition patterns", () => {
           ],
         },
       },
-    };
+    } as const;
 
     it("should dereference deeply nested Kubernetes-style schema", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
-      const deployment = (result as any).definitions.Deployment;
+      const deployment = result.definitions.Deployment;
       // TypeMeta should be dereferenced in allOf[0]
-      expect(deployment.allOf[0]).to.equal((result as any).definitions.TypeMeta);
+      expect(deployment.allOf[0]).to.equal(result.definitions.TypeMeta);
 
       // DeploymentSpec should be dereferenced
       const deploymentSpec = deployment.allOf[1].properties.spec;
-      expect(deploymentSpec).to.equal((result as any).definitions.DeploymentSpec);
+      expect(deploymentSpec).to.equal(result.definitions.DeploymentSpec);
 
       // PodTemplateSpec -> Container -> ContainerPort chain
       const template = deploymentSpec.properties.template;
-      expect(template).to.equal((result as any).definitions.PodTemplateSpec);
+      expect(template).to.equal(result.definitions.PodTemplateSpec);
 
       const container = template.properties.spec.properties.containers.items;
-      expect(container).to.equal((result as any).definitions.Container);
+      expect(container).to.equal(result.definitions.Container);
 
       const port = container.properties.ports.items;
-      expect(port).to.equal((result as any).definitions.ContainerPort);
+      expect(port).to.equal(result.definitions.ContainerPort);
 
       // EnvVar -> EnvVarSource chain
       const envVar = container.properties.env.items;
-      expect(envVar).to.equal((result as any).definitions.EnvVar);
-      expect(envVar.properties.valueFrom).to.equal((result as any).definitions.EnvVarSource);
+      expect(envVar).to.equal(result.definitions.EnvVar);
+      expect(envVar.properties.valueFrom).to.equal(result.definitions.EnvVarSource);
 
       // Resources
-      expect(container.properties.resources).to.equal((result as any).definitions.ResourceRequirements);
+      expect(container.properties.resources).to.equal(result.definitions.ResourceRequirements);
 
       // ObjectMeta shared between Deployment and PodTemplateSpec
       expect(deployment.allOf[1].properties.metadata).to.equal(template.properties.metadata);
@@ -273,11 +274,11 @@ describe("Complex schema composition patterns", () => {
     });
 
     it("should bundle Kubernetes-style schema with all refs intact", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<typeof schema>();
       const result = await parser.bundle(structuredClone(schema));
 
       // All definitions should be preserved
-      expect(Object.keys((result as any).definitions)).to.have.lengthOf(12);
+      expect(Object.keys(result.definitions)).to.have.lengthOf(12);
     });
   });
 
@@ -312,16 +313,16 @@ describe("Complex schema composition patterns", () => {
           enum: ["US", "CA", "UK", "AU"],
         },
       },
-    };
+    } as const;
 
     it("should share reference equality for same $ref used multiple times", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
-      const primary = (result as any).properties.primary;
-      const shipping = (result as any).properties.shipping;
-      const billing = (result as any).properties.billing;
-      const emergency = (result as any).properties.emergency.properties.address;
+      const primary = result.properties.primary;
+      const shipping = result.properties.shipping;
+      const billing = result.properties.billing;
+      const emergency = result.properties.emergency.properties.address;
 
       // All four Address refs should resolve to the same object
       expect(primary).to.equal(shipping);
@@ -329,7 +330,7 @@ describe("Complex schema composition patterns", () => {
       expect(billing).to.equal(emergency);
 
       // Country ref within Address should also be resolved
-      expect(primary.properties.country).to.equal((result as any).definitions.Country);
+      expect(primary.properties.country).to.equal(result.definitions.Country);
     });
   });
 
@@ -381,21 +382,21 @@ describe("Complex schema composition patterns", () => {
           },
         },
       },
-    };
+    } as const;
 
     it("should dereference shared definitions across oneOf variants", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
-      const v1 = (result as any).definitions.V1Request;
-      const v2 = (result as any).definitions.V2Request;
+      const v1 = result.definitions.V1Request;
+      const v2 = result.definitions.V2Request;
 
       // Both V1 and V2 should share the same Pagination ref
       expect(v1.properties.pagination).to.equal(v2.properties.pagination);
-      expect(v1.properties.pagination).to.equal((result as any).definitions.Pagination);
+      expect(v1.properties.pagination).to.equal(result.definitions.Pagination);
 
       // V2's SortOrder should be dereferenced
-      expect(v2.properties.sort.properties.order).to.equal((result as any).definitions.SortOrder);
+      expect(v2.properties.sort.properties.order).to.equal(result.definitions.SortOrder);
     });
   });
 
@@ -442,16 +443,16 @@ describe("Complex schema composition patterns", () => {
         },
       },
       $ref: "#/definitions/Document",
-    };
+    } as const;
 
     it("should dereference nested allOf extending other allOf schemas", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
-      const document = (result as any).definitions.Document;
-      const auditable = (result as any).definitions.Auditable;
-      const identifiable = (result as any).definitions.Identifiable;
-      const serializable = (result as any).definitions.Serializable;
+      const document = result.definitions.Document;
+      const auditable = result.definitions.Auditable;
+      const identifiable = result.definitions.Identifiable;
+      const serializable = result.definitions.Serializable;
 
       // Document extends Auditable and Serializable
       expect(document.allOf[0]).to.equal(auditable);
@@ -466,8 +467,12 @@ describe("Complex schema composition patterns", () => {
 
   describe("large flat schema with many $ref (config file pattern)", () => {
     // Simulates a large config schema like VS Code settings or ESLint config
-    const definitions: Record<string, any> = {};
-    const properties: Record<string, any> = {};
+    interface Setting {
+      type: "string" | "number" | "boolean";
+      description: string;
+    }
+    const definitions: Record<`Setting${number}`, Setting> = {};
+    const properties: Record<`setting${number}`, { $ref: `#/definitions/Setting${number}` }> = {};
 
     for (let i = 0; i < 50; i++) {
       definitions[`Setting${i}`] = {
@@ -481,21 +486,21 @@ describe("Complex schema composition patterns", () => {
       type: "object",
       properties,
       definitions,
-    };
+    } as const;
 
     it("should dereference a schema with many definitions efficiently", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
       // Verify a sampling of properties were dereferenced correctly
-      expect((result as any).properties.setting0).to.equal((result as any).definitions.Setting0);
-      expect((result as any).properties.setting25).to.equal((result as any).definitions.Setting25);
-      expect((result as any).properties.setting49).to.equal((result as any).definitions.Setting49);
+      expect(result.properties.setting0).to.equal(result.definitions.Setting0);
+      expect(result.properties.setting25).to.equal(result.definitions.Setting25);
+      expect(result.properties.setting49).to.equal(result.definitions.Setting49);
 
       // Verify type mapping
-      expect((result as any).definitions.Setting0.type).to.equal("string");
-      expect((result as any).definitions.Setting1.type).to.equal("number");
-      expect((result as any).definitions.Setting2.type).to.equal("boolean");
+      expect(result.definitions.Setting0.type).to.equal("string");
+      expect(result.definitions.Setting1.type).to.equal("number");
+      expect(result.definitions.Setting2.type).to.equal("boolean");
 
       expect(parser.$refs.circular).to.equal(false);
     });

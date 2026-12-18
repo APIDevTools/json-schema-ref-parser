@@ -44,12 +44,11 @@ describe("Schema with $refs to parts of external files", () => {
   );
 
   it("should dereference successfully", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<typeof dereferencedSchema>();
     const schema = await parser.dereference(path.rel("test/specs/external-partial/external-partial.yaml"));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(dereferencedSchema);
     // Reference equality
-    // @ts-expect-error TS(2532): Object is possibly 'undefined'.
     expect(schema.properties.name.properties.first).to.equal(schema.properties.name.properties.last);
     // The "circular" flag should NOT be set
     expect(parser.$refs.circular).to.equal(false);

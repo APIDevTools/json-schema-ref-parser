@@ -8,9 +8,9 @@
   "main": "dist/lib/index.js",
   "scripts": {
     "prepublishOnly": "pnpm build",
-    "lint": "oxlint lib",
+    "lint": "oxlint lib test vite.config.ts",
     "build": "rimraf dist && tsc",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p test/types/tsconfig.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test/types/tsconfig.json && tsc -p test/tsconfig.json",
     "format": "oxfmt \"**/*.{js,jsx,ts,tsx,har,json,css,md}\"",
     "test": "vitest --coverage",
     "test:specific": "vitest invalid",

@@ -1,9 +1,8 @@
 import { describe, it } from "vitest";
-import $RefParser from "../../../lib/index.js";
+import $RefParser, { type ParserOptions } from "../../../lib/index.js";
 import pathUtils from "../../utils/path.js";
 
 import { expect } from "vitest";
-import type { Options } from "../../../lib/options";
 
 describe("dereference.preservedProperties", () => {
   it.each([null, false, 0, "literal"])("handles the primitive target %j", async (target) => {
@@ -12,7 +11,7 @@ describe("dereference.preservedProperties", () => {
       value: { $ref: "#/definitions/target", description: "Keep if the target is an object" },
     };
 
-    const result = await $RefParser.dereference(schema, {
+    const result = await $RefParser.dereference<{ value: typeof target }>(schema, {
       dereference: { preservedProperties: ["description"] },
     });
 
@@ -22,11 +21,11 @@ describe("dereference.preservedProperties", () => {
   it("should preserve properties", async () => {
     const parser = new $RefParser();
     const schema = pathUtils.rel("test/specs/dereference-preservedProperties/dereference-preservedProperties.yaml");
-    const options = {
+    const options: ParserOptions = {
       dereference: {
         preservedProperties: ["description"],
       },
-    } as Options;
+    };
     const res = await parser.dereference(schema, options);
 
     expect(res).to.deep.equal({

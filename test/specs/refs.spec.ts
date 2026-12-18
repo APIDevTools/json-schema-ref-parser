@@ -1,12 +1,10 @@
-import { describe, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import $RefParser from "../../lib/index.js";
 import helper from "../utils/helper.js";
 import path from "../utils/path.js";
 import parsedSchema from "./external/parsed.js";
 import dereferencedSchema from "./external/dereferenced.js";
 import bundledSchema from "./external/bundled.js";
-
-import { expect } from "vitest";
 
 describe("$Refs object", () => {
   const isBrowser = typeof window !== "undefined";
@@ -71,21 +69,17 @@ describe("$Refs object", () => {
 
     it("should serialize correctly when nested in another object", async () => {
       const $refs = await $RefParser.resolve(path.abs("test/specs/external/external.yaml"));
-      const serialized = JSON.parse(JSON.stringify({ $refs }));
+      const serialized: unknown = JSON.parse(JSON.stringify({ $refs }));
 
-      expect(serialized.$refs).to.deep.equal($refs.values());
+      expect(serialized).toHaveProperty("$refs", $refs.values());
     });
 
     it("should return the paths and values of all resolved files", async () => {
       const $refs = await $RefParser.resolve(path.abs("test/specs/external/external.yaml"));
-      const expected = {};
-      // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
+      const expected: Record<string, unknown> = {};
       expected[path.abs("test/specs/external/external.yaml")] = parsedSchema.schema;
-      // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
       expected[path.abs("test/specs/external/definitions/definitions.json")] = parsedSchema.definitions;
-      // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
       expected[path.abs("test/specs/external/definitions/name.yaml")] = parsedSchema.name;
-      // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
       expected[path.abs("test/specs/external/definitions/required-string.yaml")] = parsedSchema.requiredString;
       const values = $refs.values();
       expect(values).to.deep.equal(expected);
@@ -94,14 +88,10 @@ describe("$Refs object", () => {
     it("should return the paths and values of all dereferenced files", async () => {
       const parser = new $RefParser();
       await parser.dereference(path.abs("test/specs/external/external.yaml"));
-      const expected = {};
-      // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
+      const expected: Record<string, unknown> = {};
       expected[path.abs("test/specs/external/external.yaml")] = dereferencedSchema;
-      // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
       expected[path.abs("test/specs/external/definitions/definitions.json")] = dereferencedSchema.definitions;
-      // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
       expected[path.abs("test/specs/external/definitions/name.yaml")] = dereferencedSchema.definitions.name;
-      // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
       expected[path.abs("test/specs/external/definitions/required-string.yaml")] =
         dereferencedSchema.definitions["required string"];
       const values = parser.$refs.values();
@@ -111,14 +101,10 @@ describe("$Refs object", () => {
     it("should return the paths and values of all bundled files", async () => {
       const parser = new $RefParser();
       await parser.bundle(path.abs("test/specs/external/external.yaml"));
-      const expected = {};
-      // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
+      const expected: Record<string, unknown> = {};
       expected[path.abs("test/specs/external/external.yaml")] = bundledSchema;
-      // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
       expected[path.abs("test/specs/external/definitions/definitions.json")] = bundledSchema.definitions;
-      // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
       expected[path.abs("test/specs/external/definitions/name.yaml")] = bundledSchema.definitions.name;
-      // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
       expected[path.abs("test/specs/external/definitions/required-string.yaml")] =
         bundledSchema.definitions["required string"];
       const values = parser.$refs.values();
@@ -129,14 +115,10 @@ describe("$Refs object", () => {
       const $refs = await $RefParser.resolve(path.abs("test/specs/external/external.yaml"));
       let values = $refs.values("file");
       if (typeof window === "undefined") {
-        const expected = {};
-        // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
+        const expected: Record<string, unknown> = {};
         expected[path.abs("test/specs/external/external.yaml")] = parsedSchema.schema;
-        // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
         expected[path.abs("test/specs/external/definitions/definitions.json")] = parsedSchema.definitions;
-        // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
         expected[path.abs("test/specs/external/definitions/name.yaml")] = parsedSchema.name;
-        // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
         expected[path.abs("test/specs/external/definitions/required-string.yaml")] = parsedSchema.requiredString;
         values = $refs.values();
         expect(values).to.deep.equal(expected);
@@ -149,14 +131,10 @@ describe("$Refs object", () => {
       const $refs = await $RefParser.resolve(path.abs("test/specs/external/external.yaml"));
       let values = $refs.values(["http"]);
       if (isBrowser) {
-        const expected = {};
-        // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
+        const expected: Record<string, unknown> = {};
         expected[path.url("test/specs/external/external.yaml")] = parsedSchema.schema;
-        // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
         expected[path.url("test/specs/external/definitions/definitions.json")] = parsedSchema.definitions;
-        // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
         expected[path.url("test/specs/external/definitions/name.yaml")] = parsedSchema.name;
-        // @ts-expect-error TS(7053): Element implicitly has an 'any' type because expre... Remove this comment to see the full error message
         expected[path.url("test/specs/external/definitions/required-string.yaml")] = parsedSchema.requiredString;
         values = $refs.values();
         expect(values).to.deep.equal(expected);
@@ -169,39 +147,30 @@ describe("$Refs object", () => {
   describe("exists", () => {
     it("should work with absolute paths", async () => {
       const $refs = await $RefParser.resolve(path.abs("test/specs/external/external.yaml"));
-      // @ts-expect-error TS(2554): Expected 2 arguments, but got 1.
       expect($refs.exists(path.abs("test/specs/external/external.yaml"))).to.equal(true);
-      // @ts-expect-error TS(2554): Expected 2 arguments, but got 1.
       expect($refs.exists(path.abs("test/specs/external/definitions/definitions.json"))).to.equal(true);
-      // @ts-expect-error TS(2554): Expected 2 arguments, but got 1.
       expect($refs.exists(path.abs("test/specs/external/definitions/name.yaml"))).to.equal(true);
-      // @ts-expect-error TS(2554): Expected 2 arguments, but got 1.
       expect($refs.exists(path.abs("test/specs/external/definitions/required-string.yaml"))).to.equal(true);
     });
 
     it("should work with relative paths", async () => {
       const $refs = await $RefParser.resolve(path.abs("test/specs/external/external.yaml"));
-      // @ts-expect-error TS(2554): Expected 2 arguments, but got 1.
       expect($refs.exists("external.yaml")).to.equal(true);
-      // @ts-expect-error TS(2554): Expected 2 arguments, but got 1.
       expect($refs.exists("definitions/definitions.json")).to.equal(true);
-      // @ts-expect-error TS(2554): Expected 2 arguments, but got 1.
       expect($refs.exists("definitions/name.yaml")).to.equal(true);
-      // @ts-expect-error TS(2554): Expected 2 arguments, but got 1.
       expect($refs.exists("definitions/required-string.yaml")).to.equal(true);
     });
 
     it("should return false if the $ref does not exist", async () => {
       const $refs = await $RefParser.resolve(path.abs("test/specs/external/external.yaml"));
-      // @ts-expect-error TS(2554): Expected 2 arguments, but got 1.
       expect($refs.exists("foo bar")).to.equal(false);
     });
 
     it("should return false instead of treating a collected pointer error as a match", async () => {
       const $refs = await $RefParser.resolve({ definitions: {} });
 
-      expect($refs.exists("#/definitions/missing", { continueOnError: true } as any)).to.equal(false);
-      expect($refs.get("#/definitions/missing", { continueOnError: true } as any)).to.equal(undefined);
+      expect($refs.exists("#/definitions/missing", { continueOnError: true })).to.equal(false);
+      expect($refs.get("#/definitions/missing", { continueOnError: true })).to.equal(undefined);
     });
   });
 
@@ -245,8 +214,7 @@ describe("$Refs object", () => {
         $refs.get("definitions/name.yaml#/");
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.an.instanceOf(Error);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, Error);
         expect(err.message).to.equal('Missing $ref pointer "#/". Token "" does not exist.');
       }
     });
@@ -268,10 +236,8 @@ describe("$Refs object", () => {
         $refs.get("foo-bar.yaml#/some/value");
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.an.instanceOf(Error);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, Error);
         expect(err.message).to.contain('Error resolving $ref pointer "foo-bar.yaml#/some/value".');
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain('foo-bar.yaml" not found.');
       }
     });
@@ -283,8 +249,7 @@ describe("$Refs object", () => {
         $refs.get("external.yaml#/foo/bar");
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.an.instanceOf(Error);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, Error);
         expect(err.message).to.equal('Missing $ref pointer "#/foo/bar". Token "foo" does not exist.');
       }
     });
@@ -317,10 +282,8 @@ describe("$Refs object", () => {
         $refs.set("foo-bar.yaml#/some/path", "some value");
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.an.instanceOf(Error);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, Error);
         expect(err.message).to.contain('Error resolving $ref pointer "foo-bar.yaml#/some/path".');
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain('foo-bar.yaml" not found.');
       }
     });
@@ -344,13 +307,12 @@ describe("$Refs object", () => {
           $refs.set($ref, "polluted");
           helper.shouldNotGetCalled();
         } catch (err) {
-          expect(err).to.be.an.instanceOf(Error);
-          expect((err as Error).message).to.contain("Unsafe JSON Pointer token");
+          assert.instanceOf(err, Error);
+          expect(err.message).to.contain("Unsafe JSON Pointer token");
+          expect("polluted" in {}).toBe(false);
         } finally {
-          delete (Object.prototype as Record<string, unknown>).polluted;
+          Reflect.deleteProperty(Object.prototype, "polluted");
         }
-
-        expect(({} as Record<string, unknown>).polluted).to.be.undefined;
       }
     });
   });

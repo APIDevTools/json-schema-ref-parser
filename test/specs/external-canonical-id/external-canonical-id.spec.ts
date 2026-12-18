@@ -7,6 +7,12 @@ const external = "mem://schemas/external.json";
 const canonical = "urn:example:external";
 const draft2020 = "https://json-schema.org/draft/2020-12/schema";
 
+type Aliases<T> = Record<"byPath" | "byId", T>;
+interface CanonicalSchema {
+  $id: string;
+  type: string;
+}
+
 function memory(documents: Record<string, object>, withMatcher = false) {
   const checks: string[] = [];
   const reads: string[] = [];
@@ -54,7 +60,7 @@ describe("canonical $id aliases declared by concurrent external loads (#444)", (
             properties: aliasFirst ? { byId, byPath } : { byPath, byId },
           };
 
-          const result = await $RefParser.dereference(root, schema, options);
+          const result = await $RefParser.dereference<{ properties: Aliases<typeof document> }>(root, schema, options);
 
           expect(result.properties.byPath).toEqual(document);
           expect(result.properties.byId).toBe(result.properties.byPath);
@@ -101,7 +107,7 @@ describe("canonical $id aliases declared by concurrent external loads (#444)", (
         const { options } = memory({ [external]: { $id: canonical, type: "string" } }, withMatcher);
         const schema = { $id: root, byPath: { $ref: "external.json" }, byId: { $ref: canonical } };
         const bundled = await $RefParser.bundle(root, schema, options);
-        const restored = await $RefParser.dereference(
+        const restored = await $RefParser.dereference<Aliases<CanonicalSchema>>(
           "mem://elsewhere/bundle.json",
           JSON.parse(JSON.stringify(bundled)),
           {
@@ -135,7 +141,7 @@ describe("canonical $id aliases declared by concurrent external loads (#444)", (
 
   it("recognizes a URN as a canonical ID with the built-in resolvers enabled", async () => {
     const schema = { byId: { $ref: canonical }, byPath: { $ref: external } };
-    const result = await $RefParser.dereference("https://schemas.example/root.json", schema, {
+    const result = await $RefParser.dereference<Aliases<CanonicalSchema>>("https://schemas.example/root.json", schema, {
       resolve: { memory: { canRead: /^mem:/, read: { $id: canonical, type: "string" } } },
     });
     expect(result.byId).toBe(result.byPath);
@@ -145,7 +151,11 @@ describe("canonical $id aliases declared by concurrent external loads (#444)", (
   it("can discover an ID through a sibling of the deferred reference", async () => {
     const { options, reads } = memory({ [external]: { $id: canonical, type: "string" } }, true);
     const schema = { use: { $ref: canonical, declaration: { $ref: external } } };
-    const result = await $RefParser.dereference(root, schema, options);
+    const result = await $RefParser.dereference<{ use: CanonicalSchema & { declaration: CanonicalSchema } }>(
+      root,
+      schema,
+      options,
+    );
     expect(result.use).toMatchObject({ type: "string", declaration: { type: "string" } });
     expect(reads).toEqual([external]);
   });

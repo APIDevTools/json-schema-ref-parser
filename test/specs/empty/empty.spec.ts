@@ -1,9 +1,7 @@
-import { describe, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
-
-import { expect } from "vitest";
 
 describe("Empty schema", () => {
   it("should parse successfully", async () => {
@@ -42,12 +40,9 @@ describe("Empty schema", () => {
       await $RefParser.parse(path.rel("test/specs/empty/empty.json"), { parse: { json: { allowEmpty: false } } });
       helper.shouldNotGetCalled();
     } catch (err) {
-      expect(err).to.be.an.instanceOf(SyntaxError);
-      // @ts-expect-error TS(2571): Object is of type 'unknown'.
+      assert.instanceOf(err, SyntaxError);
       expect(err.message).to.contain("Error parsing ");
-      // @ts-expect-error TS(2571): Object is of type 'unknown'.
       expect(err.message).to.contain('empty/empty.json"');
-      // @ts-expect-error TS(2571): Object is of type 'unknown'.
       expect(err.message).to.contain("Parsed value is empty");
     }
   });

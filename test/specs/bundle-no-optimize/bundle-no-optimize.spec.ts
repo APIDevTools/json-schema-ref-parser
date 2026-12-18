@@ -1,10 +1,11 @@
 import { describe, it, expect } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import path from "../../utils/path.js";
+import type root from "./root.json";
 
 describe("bundle.optimizeInternalRefs option (issue #392)", () => {
   it("should optimize internal ref chains by default", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<typeof root>();
     const bundled = await parser.bundle(path.rel("test/specs/bundle-no-optimize/root.json"));
 
     // By default, fixRefsThroughRefs optimizes the chain:
@@ -14,7 +15,7 @@ describe("bundle.optimizeInternalRefs option (issue #392)", () => {
   });
 
   it("should preserve internal ref chains when optimizeInternalRefs is false", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<typeof root>();
     const bundled = await parser.bundle(path.rel("test/specs/bundle-no-optimize/root.json"), {
       bundle: { optimizeInternalRefs: false },
     });

@@ -2,9 +2,13 @@ import { describe, it, expect } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import path from "../../utils/path.js";
 
+interface RecursiveSchema {
+  properties: { name: { type: "string" }; value: RecursiveSchema };
+}
+
 describe("Circular $ref to self via filename vs hash", () => {
   it("should dereference $ref: '#' with circular reference at top level", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<RecursiveSchema>();
     const schema = await parser.dereference(path.rel("test/specs/circular-external-self/recursive-self.json"));
 
     expect(parser.$refs.circular).to.equal(true);
@@ -13,7 +17,7 @@ describe("Circular $ref to self via filename vs hash", () => {
   });
 
   it("should dereference $ref: 'recursive-filename.json' with circular reference at top level", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<RecursiveSchema>();
     const schema = await parser.dereference(path.rel("test/specs/circular-external-self/recursive-filename.json"));
 
     expect(parser.$refs.circular).to.equal(true);

@@ -7,11 +7,11 @@ import { expect } from "vitest";
 
 describe("Schema with literal $refs in examples", () => {
   it("should exclude the given paths from dereferencing", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<typeof dereferencedSchema>();
 
     const schema = await parser.dereference(path.rel("test/specs/ref-in-excluded-path/ref-in-excluded-path.yaml"), {
       dereference: {
-        excludedPathMatcher: (schemaPath: any) => {
+        excludedPathMatcher: (schemaPath) => {
           return /\/example(\/|$|s\/[^/]+\/value(\/|$))/.test(schemaPath);
         },
       },

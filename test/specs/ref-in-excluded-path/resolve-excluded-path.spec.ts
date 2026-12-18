@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import type { FileInfo, ParserOptions } from "../../../lib/index.js";
 
@@ -31,7 +31,7 @@ function memoryOptions(
 }
 
 function isReference(value: unknown): value is { $ref: string } {
-  return Boolean(value) && typeof value === "object" && "$ref" in value && typeof value.$ref === "string";
+  return value !== null && typeof value === "object" && "$ref" in value && typeof value.$ref === "string";
 }
 
 describe("excluded paths during resolution", () => {
@@ -55,7 +55,9 @@ describe("excluded paths during resolution", () => {
     const options = memoryOptions({}, reads, matcher);
     options.dereference = { excludedPathMatcher: matcher };
 
-    const dereferenced = await $RefParser.dereference("mem://root.json", schema, options);
+    const dereferenced = await $RefParser.dereference<{
+      example: { internal: typeof schema.definitions.user; manager: typeof schema.example.manager };
+    }>("mem://root.json", schema, options);
 
     expect(dereferenced.example.internal).toEqual({ type: "object" });
     expect(dereferenced.example.manager).toEqual(schema.example.manager);
@@ -228,7 +230,7 @@ describe("excluded paths during resolution", () => {
     const reads: Record<string, number> = {};
     const matcher = (schemaPath: string, value?: unknown) =>
       schemaPath === "#/use/config" &&
-      Boolean(value) &&
+      value !== null &&
       typeof value === "object" &&
       "target" in value &&
       "literal" in value;
@@ -398,7 +400,7 @@ describe("excluded paths during resolution", () => {
       if (schemaPath === "#/target") {
         return true;
       }
-      return schemaPath === "#/use/group" && Boolean(value) && typeof value === "object" && "marker" in value;
+      return schemaPath === "#/use/group" && value !== null && typeof value === "object" && "marker" in value;
     });
 
     await $RefParser.resolve(
@@ -513,7 +515,10 @@ describe("excluded paths during resolution", () => {
       allowed: { $ref: "mem://allowed.json" },
     };
 
-    const bundled = await $RefParser.bundle("mem://root.json", input, options);
+    const bundled = await $RefParser.bundle<{
+      blocked: typeof input.blocked;
+      allowed: { type: string };
+    }>("mem://root.json", input, options);
 
     expect(bundled).not.toBe(input);
     expect(bundled.blocked).toEqual({ $ref: "mem://blocked.json" });
@@ -650,7 +655,8 @@ describe("excluded paths during resolution", () => {
         },
       );
 
-      await $RefParser[operation]("mem://root.json", { use: { $ref: "mem://external.json#/schema" } }, options);
+      const run: (path: string, schema: object, options: ParserOptions) => Promise<unknown> = $RefParser[operation];
+      await run("mem://root.json", { use: { $ref: "mem://external.json#/schema" } }, options);
 
       expect(reads).toEqual({ "mem://external.json": 1 });
       expect(seenPaths).toContain("#/example");
@@ -927,7 +933,8 @@ describe("excluded paths during resolution", () => {
 
   it("rejects a nested matcher instead of silently treating it as a resolver plugin", async () => {
     const options = memoryOptions({}, {});
-    (options.resolve as Record<string, unknown>).excludedPathMatcher = () => true;
+    assert.isDefined(options.resolve);
+    Object.assign(options.resolve, { excludedPathMatcher: () => true });
 
     await expect($RefParser.resolve("mem://root.json", {}, options)).rejects.toThrow(
       "Use the top-level resolveExcludedPathMatcher option",

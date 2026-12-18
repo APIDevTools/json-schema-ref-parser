@@ -15,21 +15,20 @@ export type JSONParserErrorType =
   | "EINVALIDPOINTER";
 const nonJsonTypes = ["function", "symbol", "undefined"];
 const protectedProps = ["constructor", "prototype", "__proto__"];
-const objectPrototype = Object.getPrototypeOf({});
+const objectPrototype = Object.prototype;
+
+type SerializedError = Pick<Error, "name" | "message" | "stack" | "cause"> & Record<string, unknown>;
 
 /**
  * Custom JSON serializer for Error objects.
  * Returns all built-in error properties, as well as extended properties.
  */
-export function toJSON<T extends Error>(this: T): Error & T {
-  // HACK: We have to cast the objects to `any` so we can use symbol indexers.
-  // see https://github.com/Microsoft/TypeScript/issues/1863
-  const pojo: any = {};
-  const error = this as any;
+export function toJSON(this: Error): SerializedError {
+  const pojo: SerializedError = { name: this.name, message: this.message };
 
-  for (const key of getDeepKeys(error)) {
+  for (const key of getDeepKeys(this, ["name", "message"])) {
     if (typeof key === "string") {
-      const value = error[key];
+      const value: unknown = Reflect.get(this, key);
       const type = typeof value;
 
       if (!nonJsonTypes.includes(type)) {
@@ -38,7 +37,7 @@ export function toJSON<T extends Error>(this: T): Error & T {
     }
   }
 
-  return pojo as Error & T;
+  return pojo;
 }
 
 /**
@@ -49,9 +48,10 @@ export function getDeepKeys(obj: object, omit: Array<string | symbol> = []): Set
   let keys: Array<string | symbol> = [];
 
   // Crawl the prototype chain, finding all the string and symbol keys
-  while (obj && obj !== objectPrototype) {
-    keys = keys.concat(Object.getOwnPropertyNames(obj), Object.getOwnPropertySymbols(obj));
-    obj = Object.getPrototypeOf(obj) as object;
+  let current: object | null = obj;
+  while (current && current !== objectPrototype) {
+    keys = keys.concat(Reflect.ownKeys(current));
+    current = Reflect.getPrototypeOf(current);
   }
 
   // De-duplicate the list of keys
@@ -92,6 +92,9 @@ export class JSONParserErrorGroup<
   O extends ParserOptions<S> = ParserOptions<S>,
 > extends Error {
   files: $RefParser<S, O>;
+  // External reference resolution may attach the location of the referring document.
+  declare source?: string;
+  declare path?: JSONParserError["path"];
 
   constructor(parser: $RefParser<S, O>) {
     super();
@@ -100,7 +103,7 @@ export class JSONParserErrorGroup<
     this.name = "JSONParserErrorGroup";
     this.message = `${this.errors.length} error${
       this.errors.length > 1 ? "s" : ""
-    } occurred while reading '${toFileSystemPath(parser.$refs._root$Ref!.path)}'`;
+    } occurred while reading '${toFileSystemPath(parser.$refs._getRoot().path)}'`;
   }
   toJSON = toJSON.bind(this);
 
@@ -110,10 +113,7 @@ export class JSONParserErrorGroup<
     const errors: $Ref<S, O>["errors"] = [];
     const footprints = new Set<string>();
 
-    const refs = [
-      ...(Object.values(parser.$refs._$refs) as $Ref<S, O>[]),
-      ...(Object.values(parser.$refs._aliases) as $Ref<S, O>[]),
-    ];
+    const refs = [...Object.values(parser.$refs._$refs), ...Object.values(parser.$refs._aliases)];
     for (const $ref of refs) {
       if ($ref.errors) {
         for (const error of $ref.errors) {
@@ -142,15 +142,15 @@ export class JSONParserErrorGroup<
 }
 
 export class ParserError extends JSONParserError {
-  code = "EPARSER" as JSONParserErrorType;
+  code: JSONParserErrorType = "EPARSER";
   name = "ParserError";
-  constructor(message: any, source: any, options?: ErrorOptions) {
+  constructor(message: string, source: string, options?: ErrorOptions) {
     super(`Error parsing ${source}: ${message}`, source, options);
   }
 }
 
 export class UnmatchedParserError extends JSONParserError {
-  code = "EUNMATCHEDPARSER" as JSONParserErrorType;
+  code: JSONParserErrorType = "EUNMATCHEDPARSER";
   name = "UnmatchedParserError";
 
   constructor(source: string) {
@@ -159,10 +159,10 @@ export class UnmatchedParserError extends JSONParserError {
 }
 
 export class ResolverError extends JSONParserError {
-  code = "ERESOLVER" as JSONParserErrorType;
+  code: JSONParserErrorType = "ERESOLVER";
   name = "ResolverError";
   ioErrorCode?: string;
-  constructor(ex: Error | any, source?: string, options?: ErrorOptions) {
+  constructor(ex: { message?: string; code?: unknown }, source?: string, options?: ErrorOptions) {
     super(ex.message || `Error reading file "${source}"`, source, options);
     if ("code" in ex) {
       this.ioErrorCode = String(ex.code);
@@ -171,21 +171,21 @@ export class ResolverError extends JSONParserError {
 }
 
 export class UnmatchedResolverError extends JSONParserError {
-  code = "EUNMATCHEDRESOLVER" as JSONParserErrorType;
+  code: JSONParserErrorType = "EUNMATCHEDRESOLVER";
   name = "UnmatchedResolverError";
-  constructor(source: any) {
+  constructor(source: string) {
     super(`Could not find resolver for "${source}"`, source);
   }
 }
 
 export class MissingPointerError extends JSONParserError {
-  code = "EMISSINGPOINTER" as JSONParserErrorType;
+  code: JSONParserErrorType = "EMISSINGPOINTER";
   name = "MissingPointerError";
-  public targetToken: any;
+  public targetToken: string;
   public targetRef: string;
   public targetFound: string;
-  public parentPath: string;
-  constructor(token: any, path: any, targetRef: any, targetFound: any, parentPath: any) {
+  public parentPath: string | undefined;
+  constructor(token: string, path: string, targetRef: string, targetFound: string, parentPath: string | undefined) {
     super(`Missing $ref pointer "${getHash(path)}". Token "${token}" does not exist.`, stripHash(path));
 
     this.targetToken = token;
@@ -196,7 +196,7 @@ export class MissingPointerError extends JSONParserError {
 }
 
 export class TimeoutError extends JSONParserError {
-  code = "ETIMEOUT" as JSONParserErrorType;
+  code: JSONParserErrorType = "ETIMEOUT";
   name = "TimeoutError";
   constructor(timeout: number) {
     super(`Dereferencing timeout reached: ${timeout}ms`);
@@ -204,18 +204,24 @@ export class TimeoutError extends JSONParserError {
 }
 
 export class InvalidPointerError extends JSONParserError {
-  code = "EINVALIDPOINTER" as JSONParserErrorType;
+  code: JSONParserErrorType = "EINVALIDPOINTER";
   name = "InvalidPointerError";
   constructor(pointer: string, path: string) {
     super(`Invalid $ref pointer "${pointer}". Pointers must begin with "#/"`, stripHash(path));
   }
 }
 
-export function isHandledError(err: unknown): err is JSONParserError {
+export function getErrorMessage(err: unknown): string | undefined {
+  return typeof err === "object" && err !== null && "message" in err && typeof err.message === "string"
+    ? err.message
+    : undefined;
+}
+
+export function isHandledError(err: unknown): err is JSONParserError | JSONParserErrorGroup {
   return err instanceof JSONParserError || err instanceof JSONParserErrorGroup;
 }
 
-export function normalizeError(err: any) {
+export function normalizeError<T extends JSONParserError>(err: T): T {
   if (err.path === null) {
     err.path = [];
   }

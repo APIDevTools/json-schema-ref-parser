@@ -1,10 +1,20 @@
 import { describe, expect, it } from "vitest";
-import $RefParser, { InvalidPointerError, MissingPointerError, ParserError } from "../../lib/index.js";
+import $RefParser, {
+  getJsonSchemaRefParserDefaultOptions,
+  InvalidPointerError,
+  MissingPointerError,
+  ParserError,
+  type FileInfo,
+} from "../../lib/index.js";
 import binaryParser from "../../lib/parsers/binary.js";
 import jsonParser from "../../lib/parsers/json.js";
 import textParser from "../../lib/parsers/text.js";
 
 describe("core regressions", () => {
+  it("uses the documented reference resolution default", () => {
+    expect(getJsonSchemaRefParserDefaultOptions().dereference.externalReferenceResolution).toBe("relative");
+  });
+
   describe("boolean schemas", () => {
     it("accepts false and true through every public operation", async () => {
       const parsed: boolean = await $RefParser.parse(false);
@@ -20,20 +30,30 @@ describe("core regressions", () => {
   });
 
   describe("JSON pointers", () => {
+    it.each(["dereference", "bundle"] as const)("allows %s to replace the root with a scalar", async (operation) => {
+      const parser = new $RefParser();
+      const value = await parser[operation]<number>(
+        { $ref: "memory://example/data.json#/count" },
+        { resolve: { memory: { canRead: /^memory:/, read: { count: 42 } } } },
+      );
+      expect(value).toBe(42);
+      expect(parser.schema).toBe(value);
+    });
+
     it("reports a missing pointer when traversal reaches a primitive", async () => {
       await expect(
         $RefParser.dereference({
           definitions: { answer: 42 },
           use: { $ref: "#/definitions/answer/value" },
-        } as any),
+        }),
       ).rejects.toBeInstanceOf(MissingPointerError);
     });
 
     it("resolves property names containing a literal percent sign", async () => {
-      const result = (await $RefParser.dereference({
+      const result = await $RefParser.dereference<{ use: { type: string } }>({
         definitions: { "rate%": { type: "number" } },
         use: { $ref: "#/definitions/rate%" },
-      })) as any;
+      });
 
       expect(result.use).toEqual({ type: "number" });
     });
@@ -44,6 +64,16 @@ describe("core regressions", () => {
   });
 
   describe("plugin execution", () => {
+    it("tries the next resolver after a falsy rejection and preserves static buffer data", async () => {
+      const schema = await $RefParser.parse("memory://example/schema.json", {
+        resolve: {
+          failed: { order: 1, canRead: true, read: () => Promise.reject(null) },
+          memory: { order: 2, canRead: true, read: Buffer.from('{"title":"example"}') },
+        },
+      });
+      expect(schema).toEqual({ title: "example" });
+    });
+
     it("waits for an asynchronous callback from the only parser", async () => {
       const result = await $RefParser.parse("memory://schema.json", {
         resolve: {
@@ -61,12 +91,12 @@ describe("core regressions", () => {
           binary: false,
           delayed: {
             canParse: true,
-            parse(_file: unknown, callback: (error: Error | null, value: object) => void) {
+            parse(_file, callback) {
               setTimeout(() => callback(null, { selected: "callback" }), 0);
             },
           },
         },
-      } as any);
+      });
 
       expect(result).toEqual({ selected: "callback" });
     });
@@ -78,12 +108,12 @@ describe("core regressions", () => {
           http: false,
           memory: {
             canRead: /^memory:/,
-            read(_file: unknown, callback: (error: Error | null, value: string) => void) {
+            read(_file, callback) {
               setTimeout(() => callback(null, '{"selected":"callback"}'), 0);
             },
           },
         },
-      } as any);
+      });
 
       expect(result).toEqual({ selected: "callback" });
     });
@@ -103,7 +133,7 @@ describe("core regressions", () => {
           first: { order: 0, canParse: true, parse: { selected: 0 } },
           second: { order: 1, canParse: true, parse: { selected: 1 } },
         },
-      } as any);
+      });
 
       expect(result).toEqual({ selected: 0 });
     });
@@ -113,7 +143,7 @@ describe("core regressions", () => {
         "memory://one.json": { type: "string" },
         "memory://two.json": { type: "number" },
       };
-      const result = (await $RefParser.dereference(
+      const result = await $RefParser.dereference<{ one: { type: string }; two: { type: string } }>(
         "memory://root.json",
         {
           one: { $ref: "memory://one.json" },
@@ -130,8 +160,8 @@ describe("core regressions", () => {
               },
             },
           },
-        } as any,
-      )) as any;
+        },
+      );
 
       expect(result.one).toEqual({ type: "string" });
       expect(result.two).toEqual({ type: "number" });
@@ -139,26 +169,47 @@ describe("core regressions", () => {
   });
 
   describe("built-in parsers", () => {
-    const parseJson = jsonParser.parse as (file: { url: string; data: string }) => Promise<unknown>;
+    function jsonFile(url: string, data: string): FileInfo {
+      return { url, data, extension: ".json", hash: "" };
+    }
 
     it("strips only a leading BOM and parses every JSON value shape", async () => {
-      await expect(parseJson.call(jsonParser, { url: "array.json", data: "\uFEFF[1,2]" })).resolves.toEqual([1, 2]);
-      await expect(parseJson.call(jsonParser, { url: "boolean.json", data: "\uFEFFfalse" })).resolves.toBe(false);
+      await expect(jsonParser.parse(jsonFile("array.json", "\uFEFF[1,2]"))).resolves.toEqual([1, 2]);
+      await expect(jsonParser.parse(jsonFile("boolean.json", "\uFEFFfalse"))).resolves.toBe(false);
     });
 
     it("does not accept arbitrary junk before a JSON object", async () => {
-      await expect(
-        parseJson.call(jsonParser, { url: "junk.json", data: 'junk {"valid":true}' }),
-      ).rejects.toBeInstanceOf(ParserError);
+      await expect(jsonParser.parse(jsonFile("junk.json", 'junk {"valid":true}'))).rejects.toBeInstanceOf(ParserError);
     });
 
     it("matches text and binary extensions before a query string", () => {
-      expect((textParser.canParse as any)({ url: "asset.txt?download=1", data: "text" })).toBe(true);
-      expect((binaryParser.canParse as any)({ url: "image.png?download=1", data: Buffer.from([1]) })).toBe(true);
+      expect(textParser.canParse({ url: "asset.txt?download=1", data: "text", extension: ".txt", hash: "" })).toBe(
+        true,
+      );
+      expect(
+        binaryParser.canParse({ url: "image.png?download=1", data: Buffer.from([1]), extension: ".png", hash: "" }),
+      ).toBe(true);
+    });
+
+    it("accepts binary resolver output without coercing invalid objects to bytes", () => {
+      const file = { url: "image.png", extension: ".png", hash: "" };
+      const bytes = Buffer.from([65, 66]);
+      const view = new Uint8Array(bytes);
+      expect(binaryParser.parse({ ...file, data: bytes })).toBe(bytes);
+      for (const data of ["AB", view, view.buffer, [65, 66], { 0: 65, 1: 66, length: 2 }, bytes.toJSON()]) {
+        expect(binaryParser.parse({ ...file, data })).toEqual(bytes);
+      }
+      for (const data of [{}, { length: -1 }, { 0: "invalid", length: 1 }, [65, null]]) {
+        expect(() => binaryParser.parse({ ...file, data })).toThrow(TypeError);
+      }
     });
   });
 
   describe("schema identifier scopes", () => {
+    interface WithChild {
+      child: { type: string };
+    }
+
     it.each([
       {
         name: "draft-04 id",
@@ -178,31 +229,31 @@ describe("core regressions", () => {
       },
     ])("uses a $name as the base for nested references", async ({ schema }) => {
       const expectedUrl = "https://schemas.example/scoped/child.json";
-      const result = (await $RefParser.dereference(
+      const result = await $RefParser.dereference<WithChild>(
         "https://schemas.example/root.json",
         schema,
         virtualOptions({ [expectedUrl]: { type: "integer" } }),
-      )) as any;
+      );
 
       expect(result.child).toEqual({ type: "integer" });
     });
 
     it("uses a schema-only root $id path instead of dropping it to the origin", async () => {
       const expectedUrl = "https://schemas.example/base/child.json";
-      const result = (await $RefParser.dereference(
+      const result = await $RefParser.dereference<WithChild>(
         {
           $id: "https://schemas.example/base/root.json",
           child: { $ref: "child.json" },
         },
         virtualOptions({ [expectedUrl]: { type: "string" } }),
-      )) as any;
+      );
 
       expect(result.child).toEqual({ type: "string" });
     });
 
     it("inherits draft-04 id semantics into nested schemas", async () => {
       const expectedUrl = "https://schemas.example/scoped/nested/child.json";
-      const result = (await $RefParser.dereference(
+      const result = await $RefParser.dereference<{ nested: WithChild }>(
         "https://schemas.example/root.json",
         {
           $schema: "http://json-schema.org/draft-04/schema#",
@@ -213,13 +264,13 @@ describe("core regressions", () => {
           },
         },
         virtualOptions({ [expectedUrl]: { type: "null" } }),
-      )) as any;
+      );
 
       expect(result.nested.child).toEqual({ type: "null" });
     });
 
     it("qualifies bundled references out of a nested draft-04 id scope with the root id", async () => {
-      const result = (await $RefParser.bundle(
+      const result = await $RefParser.bundle<{ nested: { second: { $ref: string } } }>(
         "https://retrieval.example/dir/input.json",
         {
           $schema: "http://json-schema.org/draft-04/schema#",
@@ -231,14 +282,14 @@ describe("core regressions", () => {
           },
         },
         virtualOptions({ "mem://base": { type: "string" } }),
-      )) as any;
+      );
 
       expect(result.nested.second.$ref).toBe("root.json#/first");
     });
 
     it("does not treat an ordinary id property as $id in modern drafts", async () => {
       const expectedUrl = "https://schemas.example/base/child.json";
-      const result = (await $RefParser.dereference(
+      const result = await $RefParser.dereference<{ nested: WithChild }>(
         "https://schemas.example/retrieval.json",
         {
           $schema: "https://json-schema.org/draft/2020-12/schema",
@@ -249,7 +300,7 @@ describe("core regressions", () => {
           },
         },
         virtualOptions({ [expectedUrl]: { type: "array" } }),
-      )) as any;
+      );
 
       expect(result.nested.child).toEqual({ type: "array" });
     });
@@ -263,11 +314,11 @@ describe("core regressions", () => {
         },
         "https://schemas.example/external/scoped/child.json": { type: "boolean" },
       };
-      const result = (await $RefParser.dereference(
+      const result = await $RefParser.dereference<{ external: WithChild }>(
         "https://schemas.example/root.json",
         { external: { $ref: "./external/root.json" } },
         virtualOptions(documents),
-      )) as any;
+      );
 
       expect(result.external.child).toEqual({ type: "boolean" });
     });
@@ -289,5 +340,5 @@ function virtualOptions(documents: Record<string, object>) {
         },
       },
     },
-  } as any;
+  };
 }

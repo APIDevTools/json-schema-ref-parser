@@ -1,4 +1,4 @@
-import { describe, it } from "vitest";
+import { assert, describe, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
@@ -34,24 +34,18 @@ describe("Schema with deeply-nested circular $refs", () => {
   );
 
   it("should dereference successfully", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<typeof dereferencedSchema>();
     const schema = await parser.dereference(path.rel("test/specs/deep-circular/deep-circular.yaml"));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(dereferencedSchema);
     // The "circular" flag should be set
     expect(parser.$refs.circular).to.equal(true);
     // Reference equality
-    // @ts-expect-error TS(2532): Object is possibly 'undefined'.
     expect(schema.definitions.name)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.properties.name)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.properties.level1.properties.name)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.properties.level1.properties.level2.properties.name)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.properties.level1.properties.level2.properties.level3.properties.name)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.properties.level1.properties.level2.properties.level3.properties.level4.properties.name);
   });
 
@@ -65,10 +59,8 @@ describe("Schema with deeply-nested circular $refs", () => {
       helper.shouldNotGetCalled();
     } catch (err) {
       // A ReferenceError should have been thrown
-      expect(err).to.be.an.instanceOf(ReferenceError);
-      // @ts-expect-error TS(2571): Object is of type 'unknown'.
+      assert.instanceOf(err, ReferenceError);
       expect(err.message).to.contain("Circular $ref pointer found at ");
-      // @ts-expect-error TS(2571): Object is of type 'unknown'.
       expect(err.message).to.contain(
         "specs/deep-circular/deep-circular.yaml#/properties/level1/properties/level2/properties/" +
           "level3/properties/level4/properties/level5/properties/level6/properties/level7/properties/" +

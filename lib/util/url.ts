@@ -1,3 +1,4 @@
+import type * as Dns from "node:dns/promises";
 import convertPathToPosix from "./convert-path-to-posix.js";
 
 const forwardSlashPattern = /\//g;
@@ -12,13 +13,20 @@ import { isWindows } from "./is-windows.js";
 const isAbsoluteWin32Path = /^[a-zA-Z]:[\\/]/;
 
 // RegExp patterns to URL-encode special characters in local filesystem paths
-const urlEncodePatterns = [
+const urlEncodePatterns: [RegExp, string][] = [
   [/\?/g, "%3F"],
   [/#/g, "%23"],
-] as [RegExp, string][];
+];
 
 // RegExp patterns to URL-decode special characters for local filesystem paths
-const urlDecodePatterns = [/%23/g, "#", /%24/g, "$", /%26/g, "&", /%2C/g, ",", /%3F/g, "?", /%40/g, "@"];
+const urlDecodePatterns: [RegExp, string][] = [
+  [/%23/gi, "#"],
+  [/%24/gi, "$"],
+  [/%26/gi, "&"],
+  [/%2C/gi, ","],
+  [/%3F/gi, "?"],
+  [/%40/gi, "@"],
+];
 
 const unsafeDomainSuffixes = [".localhost", ".local", ".internal", ".intranet", ".corp", ".home", ".lan"];
 
@@ -211,7 +219,7 @@ export function isHttp(path: string) {
  * @param path - The URL or path to check
  * @returns true if the URL is unsafe/internal, false otherwise
  */
-export function isUnsafeUrl(path: string | unknown): boolean {
+export function isUnsafeUrl(path: unknown): boolean {
   if (!path || typeof path !== "string") {
     return true;
   }
@@ -297,7 +305,7 @@ export interface UrlSafetyResult {
  * these addresses; resolving the hostname again would reintroduce a DNS
  * rebinding race between validation and connection establishment.
  */
-export async function resolveUrlSafety(path: string | unknown): Promise<UrlSafetyResult> {
+export async function resolveUrlSafety(path: unknown): Promise<UrlSafetyResult> {
   if (isUnsafeUrl(path)) {
     return { unsafe: true };
   }
@@ -319,12 +327,7 @@ export async function resolveUrlSafety(path: string | unknown): Promise<UrlSafet
   // Keep the Node-only dependency out of browser module graphs. The import is
   // never evaluated outside Node.js.
   const dnsModuleName = "node:dns/promises";
-  const dns = (await import(dnsModuleName)) as {
-    lookup(
-      hostname: string,
-      options: { all: true; verbatim: true },
-    ): Promise<Array<{ address: string; family: number }>>;
-  };
+  const dns: typeof Dns = await import(dnsModuleName);
   const addresses: ResolvedUrlAddress[] = await dns.lookup(normalizeHostname(parsedUrl.hostname), {
     all: true,
     verbatim: true,
@@ -337,7 +340,7 @@ export async function resolveUrlSafety(path: string | unknown): Promise<UrlSafet
   return { unsafe: false, addresses };
 }
 
-export async function isUnsafeUrlWithDns(path: string | unknown): Promise<boolean> {
+export async function isUnsafeUrlWithDns(path: unknown): Promise<boolean> {
   return (await resolveUrlSafety(path)).unsafe;
 }
 
@@ -574,8 +577,7 @@ function isInternalPort(port: number): boolean {
  * @returns
  */
 export function isFileSystemPath(path: string | undefined) {
-  // @ts-ignore
-  if (typeof window !== "undefined" || (typeof process !== "undefined" && process.browser)) {
+  if (typeof window !== "undefined" || (typeof process !== "undefined" && "browser" in process && process.browser)) {
     // We're running in a browser, so assume that all paths are URLs.
     // This way, even relative paths will be treated as URLs rather than as filesystem paths
     return false;
@@ -636,8 +638,8 @@ export function fromFileSystemPath(path: string) {
   // Step 3: Manually encode characters that are not encoded by `encodeURI`.
   // This includes characters such as "#" and "?", which have special meaning in URLs,
   // but are just normal characters in a filesystem path.
-  for (const pattern of urlEncodePatterns) {
-    path = path.replace(pattern[0], pattern[1]);
+  for (const [pattern, replacement] of urlEncodePatterns) {
+    path = path.replace(pattern, replacement);
   }
 
   return path;
@@ -646,10 +648,10 @@ export function fromFileSystemPath(path: string) {
 /**
  * Converts a URL to a local filesystem path.
  */
-export function toFileSystemPath(path: string | undefined, keepFileProtocol?: boolean): string {
+export function toFileSystemPath(path: string, keepFileProtocol?: boolean): string {
   // Bare "%" characters are valid in filesystem paths, but they make `decodeURI` throw.
   // Escape only the non-encoded ones so percent-encoded sequences still decode normally.
-  path = path!.replace(/%(?![0-9A-Fa-f]{2})/g, "%25");
+  path = path.replace(/%(?![0-9A-Fa-f]{2})/g, "%25");
 
   // Step 1: Manually decode characters that `decodeURI` intentionally leaves alone
   // (they're URI-reserved) but are just normal characters in a filesystem path,
@@ -664,12 +666,12 @@ export function toFileSystemPath(path: string | undefined, keepFileProtocol?: bo
   // original filename is consumed exactly once, either here or by `decodeURI`, never
   // both. Case-insensitive: percent-encoding hex digits are case-insensitive per
   // RFC 3986 §2.1, so "%3f" must decode the same as "%3F".
-  for (let i = 0; i < urlDecodePatterns.length; i += 2) {
-    path = path.replace(new RegExp((urlDecodePatterns[i] as RegExp).source, "gi"), urlDecodePatterns[i + 1] as string);
+  for (const [pattern, replacement] of urlDecodePatterns) {
+    path = path.replace(pattern, replacement);
   }
 
   // Step 2: `decodeURI` will decode characters such as Cyrillic characters, spaces, etc.
-  path = decodeURI(path!);
+  path = decodeURI(path);
 
   // Step 3: If it's a "file://" URL, then format it consistently
   // or convert it to a local filesystem path

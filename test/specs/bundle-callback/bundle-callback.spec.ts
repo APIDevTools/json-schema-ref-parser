@@ -1,22 +1,22 @@
 import { describe, it } from "vitest";
-import $RefParser from "../../../lib/index.js";
+import $RefParser, { type ParserOptions } from "../../../lib/index.js";
 import pathUtils from "../../utils/path.js";
 
 import { expect } from "vitest";
-import type { Options } from "../../../lib/options";
 
 describe("Schema with a $ref", () => {
   it("should call onBundle", async () => {
     const parser = new $RefParser();
-    const calls: any = [];
+    const calls: { path: string; value: unknown; parent: object | undefined; parentPropName: string | undefined }[] =
+      [];
     const schema = pathUtils.rel("test/specs/bundle-callback/bundle-callback.yaml");
-    const options = {
+    const options: ParserOptions = {
       bundle: {
         onBundle(path, value, parent, parentPropName) {
-          calls.push(JSON.parse(JSON.stringify({ path, value, parent, parentPropName })));
+          calls.push(structuredClone({ path, value, parent, parentPropName }));
         },
       },
-    } as Options;
+    };
     await parser.bundle(schema, options);
 
     expect(calls).to.deep.equal([

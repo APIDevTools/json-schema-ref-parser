@@ -6,11 +6,6 @@ import convertPathToPosix from "../../lib/util/convert-path-to-posix";
 
 const isDom = typeof window !== "undefined" && typeof window.document !== "undefined";
 
-const pathHelpers = {
-  filesystem: filesystemPathHelpers(),
-  url: urlPathHelpers(),
-};
-
 /**
  * Helper functions for getting local filesystem paths in various formats
  */
@@ -20,7 +15,7 @@ function filesystemPathHelpers() {
     /**
      * Returns the relative path of a file in the "test" directory
      */
-    rel(file: any) {
+    rel(file: string) {
       const relativePath = nodePath.normalize(nodePath.join(file));
       const filePath = isWindows() ? nodePath.resolve(relativePath) : relativePath;
       return convertPathToPosix(filePath);
@@ -29,7 +24,7 @@ function filesystemPathHelpers() {
     /**
      * Returns the absolute path of a file in the "test" directory
      */
-    abs(file: any) {
+    abs(file: string) {
       const absolutePath = nodePath.resolve(nodePath.join(file || nodePath.sep));
       return convertPathToPosix(absolutePath);
     },
@@ -38,7 +33,7 @@ function filesystemPathHelpers() {
      * Returns the path with normalized, UNIX-like, slashes. Disk letter is lower-cased, if present.
      */
     unixify(file: string) {
-      return convertPathToPosix(file).replace(/^[A-Z](?=:\/)/, (letter: any) => letter.toLowerCase());
+      return convertPathToPosix(file).replace(/^[A-Z](?=:\/)/, (letter) => letter.toLowerCase());
     },
 
     /**
@@ -70,17 +65,13 @@ function filesystemPathHelpers() {
  * Helper functions for getting URLs in various formats
  */
 function urlPathHelpers() {
-  if (!isDom) {
-    return;
-  }
-
   // Get the URL of the "test" directory
   const testsDir = window.location.href;
 
   /**
    * URI-encodes the given file name
    */
-  function encodePath(file: any) {
+  function encodePath(file: string) {
     return encodeURIComponent(file).split("%2F").join("/");
   }
 
@@ -90,7 +81,7 @@ function urlPathHelpers() {
      *
      * NOTE: When running in Karma the absolute path is returned instead
      */
-    rel(file: any) {
+    rel(file: string) {
       // Encode special characters in paths
       file = encodePath(file);
 
@@ -108,21 +99,21 @@ function urlPathHelpers() {
     /**
      * Returns the absolute path of a file in the "test" directory
      */
-    abs(file: any) {
+    abs(file: string) {
       return testsDir + encodePath(file);
     },
 
     /**
      * Does nothing. Needed to comply with Filesystem path helpers.
      */
-    unixify(file: any) {
+    unixify(file: string) {
       return file;
     },
     /**
      * Returns the path of a file in the "test" directory as an absolute URL.
      * (e.g. "http://localhost/test/files/...")
      */
-    url(file: any) {
+    url(file: string) {
       return path.abs(file);
     },
 
@@ -137,29 +128,4 @@ function urlPathHelpers() {
   return path;
 }
 
-export default {
-  rel(..._args: any[]) {
-    // @ts-expect-error TS(2556): A spread argument must either have a tuple type or... Remove this comment to see the full error message
-    return !isDom ? pathHelpers.filesystem.rel(...arguments) : pathHelpers.url.rel(...arguments);
-  },
-
-  abs(..._args: any[]) {
-    // @ts-expect-error TS(2556): A spread argument must either have a tuple type or... Remove this comment to see the full error message
-    return !isDom ? pathHelpers.filesystem.abs(...arguments) : pathHelpers.url.abs(...arguments);
-  },
-
-  unixify(..._args: any[]) {
-    // @ts-expect-error TS(2556): A spread argument must either have a tuple type or... Remove this comment to see the full error message
-    return !isDom ? pathHelpers.filesystem.unixify(...arguments) : pathHelpers.url.unixify(...arguments);
-  },
-
-  url(..._args: any[]) {
-    // @ts-expect-error TS(2556): A spread argument must either have a tuple type or... Remove this comment to see the full error message
-    return !isDom ? pathHelpers.filesystem.url(...arguments) : pathHelpers.url.url(...arguments);
-  },
-
-  cwd(..._args: any[]) {
-    // @ts-expect-error TS(2556): A spread argument must either have a tuple type or... Remove this comment to see the full error message
-    return !isDom ? pathHelpers.filesystem.cwd(...arguments) : pathHelpers.url.cwd(...arguments);
-  },
-};
+export default isDom ? urlPathHelpers() : filesystemPathHelpers();

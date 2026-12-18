@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import { InvalidPointerError, JSONParserErrorGroup } from "../../../lib/util/errors.js";
 
@@ -21,8 +21,8 @@ describe("invalid pointers with literal percent signs", () => {
       caught = error;
     }
 
-    expect(caught).toBeInstanceOf(JSONParserErrorGroup);
-    expect((caught as JSONParserErrorGroup).errors[0]).toMatchObject({
+    assert.instanceOf(caught, JSONParserErrorGroup);
+    expect(caught.errors[0]).toMatchObject({
       name: InvalidPointerError.name,
       source,
     });

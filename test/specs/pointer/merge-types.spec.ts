@@ -10,7 +10,10 @@ describe("extended reference merging", () => {
       value: { $ref: "#/definitions/tuple", items: { type: "boolean" } },
     };
 
-    const result = await $RefParser.dereference(schema);
+    const result = await $RefParser.dereference<{
+      definitions: typeof schema.definitions;
+      value: { type: string; items: typeof schema.value.items };
+    }>(schema);
 
     expect(result.value.items).toEqual({ type: "boolean" });
     expect(Array.isArray(result.value.items)).toBe(false);
@@ -32,7 +35,10 @@ describe("extended reference merging", () => {
       },
     };
 
-    const result = await $RefParser.dereference(schema);
+    const result = await $RefParser.dereference<{
+      definitions: typeof schema.definitions;
+      value: { properties: { list: { type: string; items: typeof schema.value.properties.list.items } } };
+    }>(schema);
 
     expect(result.value.properties.list).toEqual({ type: "array", items: { type: "boolean" } });
     expect(result.definitions.target.properties.list.items).toHaveLength(2);

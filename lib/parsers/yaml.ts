@@ -1,7 +1,6 @@
-import { ParserError } from "../util/errors.js";
+import { ParserError, getErrorMessage } from "../util/errors.js";
 import { binaryTag, CORE_SCHEMA, load, loadAll, mergeTag, omapTag, pairsTag, setTag, timestampTag } from "js-yaml";
-import type { FileInfo } from "../types/index.js";
-import type { Plugin } from "../types/index.js";
+import type { FileInfo, Plugin } from "../types/index.js";
 
 // Match js-yaml v4's default schema for the fallback parser. In v4, JSON_SCHEMA
 // and CORE_SCHEMA behaved identically; v5's CORE_SCHEMA preserves that behavior,
@@ -49,7 +48,7 @@ export default {
         try {
           // Fall back to js-yaml v4's extended default schema.
           return load(data, { schema: legacyDefaultSchema });
-        } catch (e: any) {
+        } catch (e) {
           // js-yaml v5 throws for empty streams, whereas v4 returned undefined.
           // Preserve the parser's allowEmpty behavior for blank/comment-only files.
           try {
@@ -59,7 +58,7 @@ export default {
           } catch {
             // Preserve the more useful fallback parser error below.
           }
-          throw new ParserError(e?.message || "Parser Error", file.url);
+          throw new ParserError(getErrorMessage(e) || "Parser Error", file.url);
         }
       }
     } else {
@@ -67,4 +66,4 @@ export default {
       return data;
     }
   },
-} as Plugin;
+} satisfies Plugin;

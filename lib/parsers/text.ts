@@ -1,6 +1,5 @@
 import { ParserError } from "../util/errors.js";
-import type { FileInfo } from "../types/index.js";
-import type { Plugin } from "../types/index.js";
+import type { FileInfo, Plugin } from "../types/index.js";
 
 const TEXT_REGEXP = /\.(txt|htm|html|md|xml|js|min|map|css|scss|less|svg)(?:[?#].*)?$/i;
 
@@ -18,7 +17,7 @@ export default {
   /**
    * The encoding that the text is expected to be in.
    */
-  encoding: "utf8" as BufferEncoding,
+  encoding: "utf8",
 
   /**
    * Determines whether this parser can parse a given file reference.
@@ -43,4 +42,4 @@ export default {
       throw new ParserError("data is not text", file.url);
     }
   },
-} as Plugin;
+} satisfies Plugin;

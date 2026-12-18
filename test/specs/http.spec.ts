@@ -1,8 +1,6 @@
 /// <reference lib="dom" />
-import { afterEach, beforeEach, describe, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import $RefParser from "../../lib/index.js";
-
-import { expect } from "vitest";
 
 const isWindows = /^win/.test(globalThis.process ? globalThis.process.platform : "");
 const isBrowser = typeof window !== "undefined";
@@ -13,7 +11,7 @@ describe("HTTP options", () => {
         return;
       }
 
-      const parser = new $RefParser();
+      const parser = new $RefParser<{ headers: Record<string, string> }>();
 
       const schema = await parser.parse("https://httpbin.org/headers", {
         resolve: {
@@ -25,7 +23,6 @@ describe("HTTP options", () => {
         },
       });
 
-      // @ts-expect-error TS(2339): Property 'headers' does not exist on type 'void & ... Remove this comment to see the full error message
       expect(schema.headers).to.have.property("Accept", "application/json");
     });
 
@@ -35,7 +32,7 @@ describe("HTTP options", () => {
         return;
       }
 
-      const parser = new $RefParser();
+      const parser = new $RefParser<{ headers: Record<string, string> }>();
 
       const schema = await parser.parse("https://httpbin.org/headers", {
         resolve: {
@@ -47,31 +44,23 @@ describe("HTTP options", () => {
         },
       });
 
-      // @ts-expect-error TS(2339): Property 'headers' does not exist on type 'void & ... Remove this comment to see the full error message
       expect(schema.headers).to.have.property("My-Custom-Header", "hello, world");
     });
   });
 
   // 2020-07-08 - The HTTPBin redirect endpoints are suddenly returning 404 errors. Not sure why 🤷‍♂️
   // TODO: Re-enable these tests once HTTPBin is working again
-  describe.skip("http.redirect", () => {
-    beforeEach(function (this: any) {
-      // Increase the timeout for these tests, to allow for multiple redirects
-      this.currentTest.timeout(30000);
-      this.currentTest.slow(3000);
-    });
-
+  describe.skip("http.redirect", { timeout: 30_000 }, () => {
     it("should follow 5 redirects by default", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<{ url: string }>();
 
       const schema = await parser.parse("https://httpbin.org/redirect/5");
-      // @ts-expect-error TS(2339): Property 'url' does not exist on type 'JSONSchema'... Remove this comment to see the full error message
       expect(schema.url).to.equal("https://httpbin.org/get");
     });
 
     it("should not follow 6 redirects by default", async () => {
       try {
-        const parser = new $RefParser();
+        const parser = new $RefParser<{ url: string }>();
         const schema = await parser.parse("https://httpbin.org/redirect/6");
 
         if (typeof window === "undefined") {
@@ -79,15 +68,12 @@ describe("HTTP options", () => {
         } else {
           // Some web browsers will automatically follow redirects.
           // Nothing we can do about that.
-          // @ts-expect-error TS(2339): Property 'url' does not exist on type 'JSONSchema'... Remove this comment to see the full error message
           expect(schema.url).to.equal("https://httpbin.org/get");
         }
       } catch (err) {
-        expect(err).to.be.an.instanceOf(Error);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, Error);
         expect(err.message).to.contain("Error downloading https://httpbin.org/redirect/6");
         if (typeof window === "undefined") {
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.message).to.equal(
             "Error downloading https://httpbin.org/redirect/6. \n" +
               "Too many redirects: \n" +
@@ -103,19 +89,18 @@ describe("HTTP options", () => {
     });
 
     it("should follow 10 redirects if http.redirects = 10", async () => {
-      const parser = new $RefParser();
+      const parser = new $RefParser<{ url: string }>();
 
       const schema = await parser.parse("https://httpbin.org/redirect/10", {
         resolve: { http: { redirects: 10 } },
       });
 
-      // @ts-expect-error TS(2339): Property 'url' does not exist on type 'void & Prom... Remove this comment to see the full error message
       expect(schema.url).to.equal("https://httpbin.org/get");
     });
 
     it("should not follow any redirects if http.redirects = 0", async () => {
       try {
-        const parser = new $RefParser();
+        const parser = new $RefParser<{ url: string }>();
 
         const schema = await parser.parse("https://httpbin.org/redirect/1", {
           resolve: { http: { redirects: 0 } },
@@ -126,15 +111,12 @@ describe("HTTP options", () => {
         } else {
           // Some web browsers will automatically follow redirects.
           // Nothing we can do about that.
-          // @ts-expect-error TS(2339): Property 'url' does not exist on type 'void & Prom... Remove this comment to see the full error message
           expect(schema.url).to.equal("https://httpbin.org/get");
         }
       } catch (err) {
-        expect(err).to.be.an.instanceOf(Error);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, Error);
         expect(err.message).to.contain("Error downloading https://httpbin.org/redirect/1");
         if (typeof window === "undefined") {
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.message).to.equal(
             "Error downloading https://httpbin.org/redirect/1. \n" +
               "Too many redirects: \n" +
@@ -173,8 +155,8 @@ describe("HTTP options", () => {
 
       expect(schema).to.deep.equal({ type: "string" });
       expect(fetchMock).toHaveBeenCalledTimes(2);
-      expect((fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.redirect).to.equal("manual");
-      expect((fetchMock.mock.calls[1]?.[1] as RequestInit | undefined)?.redirect).to.equal("manual");
+      expect(fetchMock.mock.calls[0]?.[1]?.redirect).to.equal("manual");
+      expect(fetchMock.mock.calls[1]?.[1]?.redirect).to.equal("manual");
     });
   });
 
@@ -222,7 +204,7 @@ describe("HTTP options", () => {
             expect(parser.schema).to.equal(schema);
           } catch (err) {
             // The request failed, which is expected
-            // @ts-expect-error TS(2571): Object is of type 'unknown'.
+            assert.instanceOf(err, Error);
             expect(err.message).to.contain("Error downloading https://petstore.swagger.io/v2/swagger.json");
           }
         });

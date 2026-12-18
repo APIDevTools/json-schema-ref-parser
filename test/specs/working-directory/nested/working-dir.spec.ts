@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import $RefParser from "../../../../lib";
 import path from "../../../utils/path";
 import { load } from "js-yaml";
@@ -21,8 +21,7 @@ describe("Working directory", () => {
       await parser.dereference(parsed);
       helper.shouldNotGetCalled();
     } catch (err) {
-      expect(err).to.be.an.instanceOf(JSONParserError);
-      // @ts-expect-error TS(2571): Object is of type 'unknown'.
+      assert.instanceOf(err, JSONParserError);
       expect(err.message).to.contain("Error");
     }
   });

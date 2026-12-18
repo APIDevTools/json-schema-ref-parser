@@ -7,6 +7,20 @@ describe("bundle regressions", () => {
     vi.restoreAllMocks();
   });
 
+  it("rewrites a self-referencing imported root without creating a null key", async () => {
+    const bundled = await $RefParser.bundle(
+      "mem://host/root",
+      { child: { $ref: "a" } },
+      {
+        resolve: {
+          memory: { canRead: /^mem:/, read: { $ref: "#", title: "Title" } },
+        },
+      },
+    );
+
+    expect(bundled).toEqual({ child: { $ref: "#/child", title: "Title" } });
+  });
+
   it("does not rewrite a pointer to an extended-ref sibling through the ref target", async () => {
     const schema = {
       $defs: {
@@ -26,7 +40,7 @@ describe("bundle regressions", () => {
       use: { $ref: "#/node/properties/own" },
     };
 
-    const bundled = await $RefParser.bundle(structuredClone(schema));
+    const bundled = await $RefParser.bundle<typeof schema>(structuredClone(schema));
 
     expect(bundled.use.$ref).toBe("#/node/properties/own");
     await expect($RefParser.dereference(structuredClone(bundled))).resolves.toMatchObject({
@@ -43,7 +57,7 @@ describe("bundle regressions", () => {
       external: { $ref: "missing.json#/definition" },
     };
 
-    const bundled = await $RefParser.bundle(structuredClone(schema), {
+    const bundled = await $RefParser.bundle<typeof schema>(structuredClone(schema), {
       resolve: { external: false },
     });
 
@@ -70,7 +84,10 @@ describe("bundle regressions", () => {
       },
     };
 
-    const bundled = await $RefParser.bundle(structuredClone(schema), options);
+    const bundled = await $RefParser.bundle<{ first: { type: string }; nested: typeof schema.nested }>(
+      structuredClone(schema),
+      options,
+    );
 
     expect(bundled.first).toEqual({ type: "string" });
     expect(bundled.nested.second.$ref).toBe("mem://root#/first");
@@ -111,10 +128,12 @@ describe("bundle regressions", () => {
 
     const bundled = await $RefParser.bundle(structuredClone(schema), options);
 
-    expect(bundled.entry).toMatchObject({
-      $id: "mem://canonical/external",
-      properties: {
-        child: { type: "integer" },
+    expect(bundled).toMatchObject({
+      entry: {
+        $id: "mem://canonical/external",
+        properties: {
+          child: { type: "integer" },
+        },
       },
     });
   });
@@ -129,11 +148,17 @@ describe("bundle regressions", () => {
         dereference: { externalReferenceResolution: "root" },
       });
 
-      expect(bundled.properties.data.items).toMatchObject({
-        title: "Account",
+      expect(bundled).toMatchObject({
         properties: {
-          accountOwner: {
-            title: "User",
+          data: {
+            items: {
+              title: "Account",
+              properties: {
+                accountOwner: {
+                  title: "User",
+                },
+              },
+            },
           },
         },
       });
@@ -141,7 +166,12 @@ describe("bundle regressions", () => {
   );
 
   it("preserves pre-existing JavaScript object cycles without overflowing", async () => {
-    const schema: any = {
+    interface CyclicSchema {
+      definitions: { local: { type: string } };
+      local: { $ref: string };
+      self?: CyclicSchema;
+    }
+    const schema: CyclicSchema = {
       definitions: {
         local: { type: "string" },
       },
@@ -149,7 +179,7 @@ describe("bundle regressions", () => {
     };
     schema.self = schema;
 
-    const bundled = await $RefParser.bundle(schema);
+    const bundled = await $RefParser.bundle<CyclicSchema>(schema);
 
     expect(bundled).toBe(schema);
     expect(bundled.self).toBe(bundled);

@@ -1,8 +1,25 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
+import { isObject } from "../../../lib/util/reference-location.js";
 
 const rootUrl = "mem://schemas/root.json";
 const treeUrl = "mem://schemas/tree.json";
+
+interface ChildArray<Key extends string = "children"> {
+  type: "array";
+  maxItems?: number;
+  items: { title?: string; properties: Record<Key, ChildArray<Key>> };
+}
+
+interface NestedChildArray {
+  maxItems?: number;
+  items: {
+    properties: {
+      next: { properties: { children: NestedChildArray } };
+      payload: { type: string; minLength: number };
+    };
+  };
+}
 
 function resolverFor(documents: Record<string, unknown>) {
   return {
@@ -21,10 +38,10 @@ function resolverFor(documents: Record<string, unknown>) {
   };
 }
 
-function restoreBundle(schema: unknown) {
-  const restored = JSON.parse(JSON.stringify(schema));
-  const visit = (value: any) => {
-    if (!value || typeof value !== "object") {
+function restoreBundle<Schema extends object>(schema: unknown) {
+  const restored: unknown = JSON.parse(JSON.stringify(schema));
+  const visit = (value: unknown) => {
+    if (!isObject(value)) {
       return;
     }
     if (typeof value.$ref === "string") {
@@ -33,17 +50,17 @@ function restoreBundle(schema: unknown) {
       const tokens = decodeURIComponent(value.$ref.slice(1))
         .split("/")
         .slice(1)
-        .map((token: string) => token.replace(/~1/g, "/").replace(/~0/g, "~"));
+        .map((token) => token.replace(/~1/g, "/").replace(/~0/g, "~"));
       for (const token of tokens) {
         // A JSON Pointer must traverse literal properties, without following refs.
-        expect(target !== null && typeof target === "object" && Object.hasOwn(target, token)).toBe(true);
+        assert(isObject(target) && Object.hasOwn(target, token));
         target = target[token];
       }
     }
     Object.values(value).forEach(visit);
   };
   visit(restored);
-  return restored;
+  return $RefParser.dereference<Schema>("mem://relocated/bundle.json", restored, { resolve: resolverFor({}) });
 }
 
 describe("bundling extended recursive external sub-paths (issue #435)", () => {
@@ -63,9 +80,7 @@ describe("bundling extended recursive external sub-paths (issue #435)", () => {
       },
     );
 
-    const dereferenced = await $RefParser.dereference("mem://relocated/bundle.json", restoreBundle(bundled), {
-      resolve: resolverFor({}),
-    });
+    const dereferenced = await restoreBundle<{ "child/list~": ChildArray<"child/list~"> }>(bundled);
     const children = dereferenced["child/list~"];
     expect(children.maxItems).toBe(1);
     expect(children.items.properties["child/list~"]).not.toHaveProperty("maxItems");
@@ -73,7 +88,7 @@ describe("bundling extended recursive external sub-paths (issue #435)", () => {
   });
 
   it("does not propagate a sibling override along the recursive ancestor path", async () => {
-    const directlyDereferenced = await $RefParser.dereference(
+    const directlyDereferenced = await $RefParser.dereference<{ children: ChildArray }>(
       rootUrl,
       { children: { $ref: "tree.json#/properties/children", items: { title: "Immediate item only" } } },
       {
@@ -104,9 +119,7 @@ describe("bundling extended recursive external sub-paths (issue #435)", () => {
       },
     );
 
-    const dereferenced = await $RefParser.dereference("mem://relocated/bundle.json", restoreBundle(bundled), {
-      resolve: resolverFor({}),
-    });
+    const dereferenced = await restoreBundle<{ children: ChildArray }>(bundled);
     const firstItem = dereferenced.children.items;
     const recursiveItem = firstItem.properties.children.items;
     expect(firstItem.title).toBe("Immediate item only");
@@ -133,9 +146,7 @@ describe("bundling extended recursive external sub-paths (issue #435)", () => {
       );
 
       // Serialization also checks that bundling did not introduce an object cycle.
-      const dereferenced = await $RefParser.dereference("mem://relocated/bundle.json", restoreBundle(bundled), {
-        resolve: resolverFor({}),
-      });
+      const dereferenced = await restoreBundle<{ children: ChildArray }>(bundled);
       const children = dereferenced.children;
       const recursiveChildren = children.items.properties.children;
       expect(children.type).toBe("array");
@@ -172,9 +183,7 @@ describe("bundling extended recursive external sub-paths (issue #435)", () => {
         },
       );
 
-      const dereferenced = await $RefParser.dereference("mem://relocated/bundle.json", restoreBundle(bundled), {
-        resolve: resolverFor({}),
-      });
+      const dereferenced = await restoreBundle<{ children: NestedChildArray }>(bundled);
       const children = dereferenced.children;
       const tree = children.items.properties.next;
       const recursiveChildren = tree.properties.children;

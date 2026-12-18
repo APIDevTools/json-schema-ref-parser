@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
+import type { JSONSchema7 } from "json-schema";
 import $RefParser from "../../../lib/index.js";
 
 const root = "mem://schemas/start/root.json";
 const relocated = "mem://offline/bundle.json";
+
+interface WithProperties<K extends string> {
+  properties: Record<K, JSONSchema7>;
+}
 
 function resolver(documents: Record<string, unknown>) {
   return {
@@ -37,7 +42,10 @@ describe("references in the sibling properties of extended references", () => {
         "mem://schemas/base/child.json": { const: "base" },
       });
       const bundled = await $RefParser.bundle(root, schema, { resolve, bundle: { optimizeInternalRefs } });
-      const restored: any = await $RefParser.dereference(relocated, JSON.parse(JSON.stringify(bundled)), {
+      const restored = await $RefParser.dereference<{
+        a: WithProperties<"authored" | "inherited"> & { description: string };
+        original: WithProperties<"authored" | "inherited">;
+      }>(relocated, JSON.parse(JSON.stringify(bundled)), {
         resolve: resolver({}),
       });
       const properties = { authored: { const: "wrapper" }, inherited: { const: "base" } };
@@ -76,7 +84,12 @@ describe("references in the sibling properties of extended references", () => {
       resolveExcludedPathMatcher: skip,
       bundle: { excludedPathMatcher: skip },
     });
-    const restored: any = await $RefParser.dereference(relocated, JSON.parse(JSON.stringify(bundled)), {
+    const restored = await $RefParser.dereference<{
+      $defs: {
+        A: WithProperties<"inherited" | "first" | "second" | "local" | "skipped">;
+        B: WithProperties<"inherited">;
+      };
+    }>(relocated, JSON.parse(JSON.stringify(bundled)), {
       resolve: resolver({}),
       resolveExcludedPathMatcher: skip,
       dereference: { excludedPathMatcher: skip },
@@ -105,9 +118,13 @@ describe("references in the sibling properties of extended references", () => {
       "mem://schemas/start/z-item.json": { type: "integer" },
     });
     const bundled = await $RefParser.bundle(root, schema, { resolve });
-    const restored: any = await $RefParser.dereference(relocated, JSON.parse(JSON.stringify(bundled)), {
-      resolve: resolver({}),
-    });
+    const restored = await $RefParser.dereference<{ selected: WithProperties<"authored" | "inherited"> }>(
+      relocated,
+      JSON.parse(JSON.stringify(bundled)),
+      {
+        resolve: resolver({}),
+      },
+    );
     expect(restored.selected.properties).toEqual({
       inherited: { const: "base" },
       authored: { type: "array", items: { type: "integer" } },
@@ -127,12 +144,15 @@ describe("references in the sibling properties of extended references", () => {
         "mem://schemas/start/new.json": { type: "number" },
       });
       const bundled = await $RefParser.bundle(root, schema, { resolve });
-      const restored: any = await $RefParser.dereference(relocated, JSON.parse(JSON.stringify(bundled)), {
+      const restored = await $RefParser.dereference<{
+        selected: WithProperties<"value">;
+        original?: WithProperties<"value">;
+      }>(relocated, JSON.parse(JSON.stringify(bundled)), {
         resolve: resolver({}),
       });
       expect(restored.selected.properties.value).toEqual({ type: "number", title: "override", minimum: 0 });
       if (keepOriginal) {
-        expect(restored.original.properties.value).toEqual({
+        expect(restored.original?.properties.value).toEqual({
           type: "integer",
           description: "only in the old schema",
           minimum: 0,

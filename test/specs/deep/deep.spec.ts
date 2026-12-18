@@ -31,21 +31,16 @@ describe("Schema with deeply-nested $refs", () => {
   );
 
   it("should dereference successfully", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<typeof dereferencedSchema>();
     const schema = await parser.dereference(path.rel("test/specs/deep/deep.yaml"));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(dereferencedSchema);
     // Reference equality
-    // @ts-expect-error TS(2532): Object is possibly 'undefined'.
     expect(schema.properties.name.type)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.properties["level 1"].properties.name.type)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.properties["level 1"].properties["level 2"].properties.name.type)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.properties["level 1"].properties["level 2"].properties["level 3"].properties.name.type)
       .to.equal(
-        // @ts-expect-error TS(2532): Object is possibly 'undefined'.
         schema.properties["level 1"].properties["level 2"].properties["level 3"].properties["level 4"].properties.name
           .type,
       );

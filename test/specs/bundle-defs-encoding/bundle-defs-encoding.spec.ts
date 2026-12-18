@@ -5,7 +5,7 @@ import path from "../../utils/path";
 
 describe("Bundle $defs encoding", () => {
   it("should not URL-encode $ in $defs when bundling cross-references", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<typeof expected>();
     const schema = path.rel("test/specs/bundle-defs-encoding/parent.json");
     const bundled = await parser.bundle(schema);
 

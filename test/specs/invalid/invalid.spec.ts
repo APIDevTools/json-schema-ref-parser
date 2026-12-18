@@ -1,13 +1,11 @@
-import { describe, it } from "vitest";
-import { expect } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
 import { JSONParserErrorGroup, ParserError, ResolverError } from "../../../lib/util/errors.js";
+import { isWindows } from "../../../lib/util/is-windows.js";
 
-// @ts-expect-error TS(2345): Argument of type 'string | undefined' is not assig... Remove this comment to see the full error message
-const isWindows = /^win/.test(globalThis.process ? globalThis.process.platform : undefined);
-const getPathFromOs = (filePath: any) => (isWindows ? filePath.replace(/\\/g, "/") : filePath);
+const getPathFromOs = (filePath: string) => (isWindows() ? filePath.replace(/\\/g, "/") : filePath);
 
 describe("Invalid syntax", () => {
   describe("in main file", () => {
@@ -16,11 +14,9 @@ describe("Invalid syntax", () => {
         await $RefParser.dereference("this file does not exist");
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.an.instanceOf(ResolverError);
+        assert.instanceOf(err, ResolverError);
         if (typeof window === "undefined") {
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.ioErrorCode).to.equal("ENOENT");
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.message).to.contain("Error opening file ");
         }
       }
@@ -31,10 +27,8 @@ describe("Invalid syntax", () => {
         await $RefParser.dereference(path.rel("test/specs/invalid/invalid.yaml"));
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.an.instanceOf(ParserError);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, ParserError);
         expect(err.message).to.contain("Error parsing ");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain("invalid/invalid.yaml");
       }
     });
@@ -44,10 +38,8 @@ describe("Invalid syntax", () => {
         await $RefParser.dereference(path.rel("test/specs/invalid/invalid.json"));
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.an.instanceOf(ParserError);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, ParserError);
         expect(err.message).to.contain("Error parsing ");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain("invalid/invalid.json");
       }
     });
@@ -57,10 +49,8 @@ describe("Invalid syntax", () => {
         await $RefParser.dereference(path.rel("test/specs/invalid/invalid.json"), { parse: { yaml: false } });
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.an.instanceOf(ParserError);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, ParserError);
         expect(err.message).to.contain("Error parsing ");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain("invalid/invalid.json");
       }
     });
@@ -72,8 +62,7 @@ describe("Invalid syntax", () => {
         });
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.an.instanceOf(SyntaxError);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, SyntaxError);
         expect(err.message).to.contain('invalid/invalid.yaml" is not a valid JSON Schema');
       }
     });
@@ -85,22 +74,18 @@ describe("Invalid syntax", () => {
           await parser.dereference("this file does not exist", { continueOnError: true });
           helper.shouldNotGetCalled();
         } catch (err) {
-          expect(err).to.be.instanceof(JSONParserErrorGroup);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
+          assert.instanceOf(err, JSONParserErrorGroup);
           expect(err.files).to.equal(parser);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.message).to.have.string("1 error occurred while reading '");
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.message).to.have.string("this file does not exist'");
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.errors.length).to.equal(1);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.errors).to.containSubset([
             {
               name: ResolverError.name,
-              message: (message: any) => message.startsWith("Error opening file") || message.endsWith("HTTP ERROR 404"),
+              message: (message: string) =>
+                message.startsWith("Error opening file") || message.endsWith("HTTP ERROR 404"),
               path: [],
-              source: (message: any) =>
+              source: (message: string) =>
                 message.endsWith("this file does not exist") || message.startsWith("http://localhost"),
             },
           ]);
@@ -113,23 +98,19 @@ describe("Invalid syntax", () => {
           await parser.dereference(path.rel("test/specs/invalid/invalid.yaml"), { continueOnError: true });
           helper.shouldNotGetCalled();
         } catch (err) {
-          expect(err).to.be.instanceof(JSONParserErrorGroup);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
+          assert.instanceOf(err, JSONParserErrorGroup);
           expect(err.files).to.equal(parser);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(getPathFromOs(err.message)).to.equal(
             `1 error occurred while reading '${path.abs("test/specs/invalid/invalid.yaml")}'`,
           );
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.errors.length).to.equal(1);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.errors).to.containSubset([
             {
               name: ParserError.name,
-              message: (message: any) =>
+              message: (message: string) =>
                 message.includes("invalid.yaml: deficient indentation") && message.includes("1 | foo: [bar"),
               path: [],
-              source: (message: any) => message.endsWith("test/specs/invalid/invalid.yaml"),
+              source: (message: string) => message.endsWith("test/specs/invalid/invalid.yaml"),
             },
           ]);
         }
@@ -141,23 +122,19 @@ describe("Invalid syntax", () => {
           await parser.dereference(path.rel("test/specs/invalid/invalid.json"), { continueOnError: true });
           helper.shouldNotGetCalled();
         } catch (err) {
-          expect(err).to.be.instanceof(JSONParserErrorGroup);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
+          assert.instanceOf(err, JSONParserErrorGroup);
           expect(err.files).to.equal(parser);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(getPathFromOs(err.message)).to.equal(
             `1 error occurred while reading '${path.abs("test/specs/invalid/invalid.json")}'`,
           );
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.errors.length).to.equal(1);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.errors).to.containSubset([
             {
               name: ParserError.name,
-              message: (message: any) =>
+              message: (message: string) =>
                 message.includes("invalid.json: unexpected end of the stream within a flow collection (2:1)"),
               path: [],
-              source: (message: any) => message.endsWith("test/specs/invalid/invalid.json"),
+              source: (message: string) => message.endsWith("test/specs/invalid/invalid.json"),
             },
           ]);
         }
@@ -172,20 +149,16 @@ describe("Invalid syntax", () => {
           });
           helper.shouldNotGetCalled();
         } catch (err) {
-          expect(err).to.be.instanceof(JSONParserErrorGroup);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
+          assert.instanceOf(err, JSONParserErrorGroup);
           expect(err.files).to.equal(parser);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(getPathFromOs(err.message)).to.equal(
             `1 error occurred while reading '${path.abs("test/specs/invalid/invalid.json")}'`,
           );
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.errors.length).to.equal(1);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.errors).to.containSubset([
             {
               name: ParserError.name,
-              message: (message: any) =>
+              message: (message: string) =>
                 message.includes("invalid.json: Unexpected end of JSON input") ||
                 message.includes("invalid.json: Expected property name or '}' in JSON") ||
                 message.includes("invalid.json: JSON.parse: end of data while reading object contents") || // Firefox
@@ -194,7 +167,7 @@ describe("Invalid syntax", () => {
                 message.includes("invalid.json: Syntax error") || // IE
                 message.includes("invalid.json: Expected property name or '}' in JSON"), // Chrome
               path: [],
-              source: (message: any) => message.endsWith("test/specs/invalid/invalid.json"),
+              source: (message: string) => message.endsWith("test/specs/invalid/invalid.json"),
             },
           ]);
         }
@@ -218,10 +191,8 @@ describe("Invalid syntax", () => {
         await $RefParser.dereference({ foo: { $ref: path.rel("test/specs/invalid/invalid.yaml") } });
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.an.instanceOf(ParserError);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, ParserError);
         expect(err.message).to.contain("Error parsing ");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain("invalid/invalid.yaml");
       }
     });
@@ -231,10 +202,8 @@ describe("Invalid syntax", () => {
         await $RefParser.dereference({ foo: { $ref: path.rel("test/specs/invalid/invalid.json") } });
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.an.instanceOf(ParserError);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, ParserError);
         expect(err.message).to.contain("Error parsing ");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain("invalid/invalid.json");
       }
     });
@@ -249,10 +218,8 @@ describe("Invalid syntax", () => {
         );
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.an.instanceOf(ParserError);
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
+        assert.instanceOf(err, ParserError);
         expect(err.message).to.contain("Error parsing ");
-        // @ts-expect-error TS(2571): Object is of type 'unknown'.
         expect(err.message).to.contain("invalid/invalid.json");
       }
     });
@@ -279,16 +246,14 @@ describe("Invalid syntax", () => {
           await parser.dereference({ foo: { $ref: "this file does not exist" } }, { continueOnError: true });
           helper.shouldNotGetCalled();
         } catch (err) {
-          expect(err).to.be.instanceof(JSONParserErrorGroup);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
-          expect(err.files.$refs._root$Ref.value).to.deep.equal({ foo: null });
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
+          assert.instanceOf(err, JSONParserErrorGroup);
+          expect(err.files.$refs._root$Ref?.value).to.deep.equal({ foo: null });
           expect(err.errors.length).to.equal(1);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.errors).to.containSubset([
             {
               name: ResolverError.name,
-              message: (message: any) => message.startsWith("Error opening file") || message.endsWith("HTTP ERROR 404"),
+              message: (message: string) =>
+                message.startsWith("Error opening file") || message.endsWith("HTTP ERROR 404"),
               path: ["foo"],
               // source: message => message.endsWith("/test/") || message.startsWith("http://localhost"),
             },
@@ -306,16 +271,13 @@ describe("Invalid syntax", () => {
           );
           helper.shouldNotGetCalled();
         } catch (err) {
-          expect(err).to.be.instanceof(JSONParserErrorGroup);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
-          expect(err.files.$refs._root$Ref.value).to.deep.equal({ foo: null });
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
+          assert.instanceOf(err, JSONParserErrorGroup);
+          expect(err.files.$refs._root$Ref?.value).to.deep.equal({ foo: null });
           expect(err.errors.length).to.equal(1);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.errors).to.containSubset([
             {
               name: ParserError.name,
-              message: (message: any) =>
+              message: (message: string) =>
                 message.includes("invalid.yaml: deficient indentation") && message.includes("1 | foo: [bar"),
               path: ["foo"],
               // source: message => message.endsWith("/test/") || message.startsWith("http://localhost"),
@@ -334,16 +296,13 @@ describe("Invalid syntax", () => {
           );
           helper.shouldNotGetCalled();
         } catch (err) {
-          expect(err).to.be.instanceof(JSONParserErrorGroup);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
-          expect(err.files.$refs._root$Ref.value).to.deep.equal({ foo: null });
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
+          assert.instanceOf(err, JSONParserErrorGroup);
+          expect(err.files.$refs._root$Ref?.value).to.deep.equal({ foo: null });
           expect(err.errors.length).to.equal(1);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.errors).to.containSubset([
             {
               name: ParserError.name,
-              message: (message: any) =>
+              message: (message: string) =>
                 message.includes("invalid.json: unexpected end of the stream within a flow collection (2:1)"),
               path: ["foo"],
               // source: message => message.endsWith("/test/") || message.startsWith("http://localhost"),
@@ -362,16 +321,13 @@ describe("Invalid syntax", () => {
           );
           helper.shouldNotGetCalled();
         } catch (err) {
-          expect(err).to.be.instanceof(JSONParserErrorGroup);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
-          expect(err.files.$refs._root$Ref.value).to.deep.equal({ foo: null });
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
+          assert.instanceOf(err, JSONParserErrorGroup);
+          expect(err.files.$refs._root$Ref?.value).to.deep.equal({ foo: null });
           expect(err.errors.length).to.equal(1);
-          // @ts-expect-error TS(2571): Object is of type 'unknown'.
           expect(err.errors).to.containSubset([
             {
               name: ParserError.name,
-              message: (message: any) =>
+              message: (message: string) =>
                 message.includes("invalid.json: Unexpected end of JSON input") ||
                 message.includes("invalid.json: Expected property name or '}' in JSON") ||
                 message.includes("invalid.json: JSON.parse: end of data while reading object contents") || // Firefox

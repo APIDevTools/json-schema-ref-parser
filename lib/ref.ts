@@ -1,12 +1,24 @@
+import { isObject } from "./util/reference-location.js";
 import Pointer, { nullSymbol } from "./pointer.js";
-import type { JSONParserError, MissingPointerError, ParserError, ResolverError } from "./util/errors.js";
+import type {
+  JSONParserError,
+  JSONParserErrorGroup,
+  MissingPointerError,
+  ParserError,
+  ResolverError,
+} from "./util/errors.js";
 import { InvalidPointerError, isHandledError, normalizeError } from "./util/errors.js";
 import { safePointerToPath, stripHash, getHash } from "./util/url.js";
 import type $Refs from "./refs.js";
 import type { ParserOptions } from "./options.js";
 import type { JSONSchema } from "./index.js";
 import type { LegacyIdScope } from "./util/schema-resources.js";
-import type { JSONSchema4Type, JSONSchema6Type, JSONSchema7Type } from "json-schema";
+import type { JSONValue } from "./types/index.js";
+
+/** A JSON reference keyword, optionally accompanied by sibling properties. */
+export interface ReferenceObject extends Record<string, unknown> {
+  $ref: string;
+}
 
 export type $RefError = JSONParserError | ResolverError | ParserError | MissingPointerError;
 
@@ -26,7 +38,7 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
    *
    * @type {string}
    */
-  path: undefined | string;
+  path: string;
 
   /** The physical document occurrence represented by a canonical resource alias. */
   sourcePath: undefined | string;
@@ -35,9 +47,9 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
    * The resolved value of the JSON reference.
    * Can be any JSON type, not just objects. Unknown file types are represented as Buffers (byte arrays).
    *
-   * @type {?*}
+   * @type {unknown}
    */
-  value: any;
+  value: unknown;
 
   /**
    * The {@link $Refs} object that contains this {@link $Ref} object.
@@ -49,7 +61,7 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
   /**
    * Indicates the type of {@link $Ref#path} (e.g. "file", "http", etc.)
    */
-  pathType: string | unknown;
+  pathType: string | undefined;
 
   /**
    * Whether this document/resource should use JSON Schema 2019-09+ nested $id scope semantics.
@@ -60,11 +72,12 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
   legacyIdScope: LegacyIdScope = false;
 
   /**
-   * List of all errors. Undefined if no errors.
+   * Errors collected for this document.
    */
   errors: Array<$RefError> = [];
 
-  constructor($refs: $Refs<S, O>) {
+  constructor($refs: $Refs<S, O>, path: string) {
+    this.path = path;
     this.$refs = $refs;
   }
 
@@ -74,21 +87,17 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
    * @param err - The error to be pushed
    * @returns
    */
-  addError(err: $RefError) {
-    if (this.errors === undefined) {
-      this.errors = [];
-    }
-
-    const existingErrors = this.errors.map(({ footprint }: any) => footprint);
+  addError(err: $RefError | JSONParserErrorGroup) {
+    const existingErrors = this.errors.map(({ footprint }) => footprint);
 
     // the path has been almost certainly set at this point,
     // but just in case something went wrong, normalizeError injects path if necessary
     // moreover, certain errors might point at the same spot, so filter them out to reduce noise
-    if ("errors" in err && Array.isArray(err.errors)) {
+    if ("errors" in err) {
       this.errors.push(
-        ...err.errors.map(normalizeError).filter(({ footprint }: any) => !existingErrors.includes(footprint)),
+        ...err.errors.map(normalizeError).filter(({ footprint }) => !existingErrors.includes(footprint)),
       );
-    } else if (!("footprint" in err) || !existingErrors.includes(err.footprint)) {
+    } else if (!existingErrors.includes(err.footprint)) {
       this.errors.push(normalizeError(err));
     }
   }
@@ -147,7 +156,7 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
       }
 
       return resolved;
-    } catch (err: any) {
+    } catch (err) {
       if (!options || !options.continueOnError || !isHandledError(err)) {
         throw err;
       }
@@ -172,7 +181,7 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
    * @param path - The full path of the property to set, optionally with a JSON pointer in the hash
    * @param value - The value to assign
    */
-  set(path: string, value: JSONSchema4Type | JSONSchema6Type | JSONSchema7Type) {
+  set(path: string, value: JSONValue) {
     const pointer = new Pointer(this, path);
     this.value = pointer.set(this.value, value);
     if (this.value === nullSymbol) {
@@ -186,15 +195,8 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
    * @param value - The value to inspect
    * @returns
    */
-  static is$Ref(value: unknown): value is { $ref: string; length?: number } {
-    return (
-      Boolean(value) &&
-      typeof value === "object" &&
-      value !== null &&
-      "$ref" in value &&
-      typeof value.$ref === "string" &&
-      value.$ref.length > 0
-    );
+  static is$Ref(value: unknown): value is ReferenceObject {
+    return isObject(value) && "$ref" in value && typeof value.$ref === "string" && value.$ref.length > 0;
   }
 
   /**
@@ -203,8 +205,8 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
    * @param value - The value to inspect
    * @returns
    */
-  static isExternal$Ref(value: unknown): boolean {
-    return $Ref.is$Ref(value) && value.$ref![0] !== "#";
+  static isExternal$Ref(value: unknown): value is ReferenceObject {
+    return $Ref.is$Ref(value) && value.$ref[0] !== "#";
   }
 
   /**
@@ -215,7 +217,10 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
    * @param options
    * @returns
    */
-  static isAllowed$Ref<S extends object = JSONSchema>(value: unknown, options?: ParserOptions<S>) {
+  static isAllowed$Ref<S extends object = JSONSchema>(
+    value: unknown,
+    options?: ParserOptions<S>,
+  ): value is ReferenceObject {
     if (this.is$Ref(value)) {
       if (value.$ref.substring(0, 2) === "#/" || /^#%2f/i.test(value.$ref) || value.$ref === "#") {
         // It's a JSON Pointer reference, which is always allowed
@@ -226,7 +231,7 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
         return true;
       }
     }
-    return undefined;
+    return false;
   }
 
   /**
@@ -300,39 +305,38 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
    * @returns - Returns the dereferenced value
    */
   static dereference<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    $ref: $Ref<S, O>,
-    resolvedValue: S,
+    $ref: ReferenceObject,
+    resolvedValue: unknown,
     options?: O,
-  ): S {
-    if (resolvedValue && typeof resolvedValue === "object" && $Ref.isExtended$Ref($ref)) {
-      const merged = {} as Record<string, unknown>;
+  ): unknown {
+    if (isObject(resolvedValue) && $Ref.isExtended$Ref($ref)) {
+      const merged: Record<string, unknown> = {};
       for (const key of Object.keys($ref)) {
         if (key !== "$ref") {
-          defineDataProperty(merged, key, ($ref as unknown as Record<string, unknown>)[key]);
+          defineDataProperty(merged, key, $ref[key]);
         }
       }
 
       const mergeKeys = options?.dereference?.mergeKeys ?? true;
-      const resolvedObject = resolvedValue as Record<string, unknown>;
 
-      for (const key of Object.keys(resolvedObject)) {
+      for (const key of Object.keys(resolvedValue)) {
         if (!Object.hasOwn(merged, key)) {
-          defineDataProperty(merged, key, resolvedObject[key]);
+          defineDataProperty(merged, key, resolvedValue[key]);
         } else {
           // Key is already in merged, so we should merge them if both are objects
           if (
             mergeKeys &&
             typeof merged[key] === "object" &&
             merged[key] !== null &&
-            typeof resolvedObject[key] === "object" &&
-            resolvedObject[key] !== null
+            typeof resolvedValue[key] === "object" &&
+            resolvedValue[key] !== null
           ) {
-            defineDataProperty(merged, key, deepMerge(resolvedObject[key], merged[key]));
+            defineDataProperty(merged, key, deepMerge(resolvedValue[key], merged[key]));
           }
         }
       }
 
-      return merged as S;
+      return merged;
     } else {
       // Completely replace the original reference with the resolved value
       return resolvedValue;
@@ -348,43 +352,41 @@ function safelyDecodeURI(value: string): string {
   }
 }
 
-function deepMerge<T>(target: T, source: T): T {
+function deepMerge(target: unknown, source: unknown): unknown {
   // If either isn't an object, just return source (overwrite)
-  if (typeof target !== "object" || target === null) {
+  if (!isObject(target)) {
     return source;
   }
-  if (typeof source !== "object" || source === null) {
+  if (!isObject(source)) {
     return source;
   }
   // Arrays are replacement values, including when an object replaces a target
   // array. Merging object keys into an array would hide them during serialization.
   if (Array.isArray(source) || Array.isArray(target)) {
-    return cloneEnumerableProperties(source) as T;
+    return cloneEnumerableProperties(source);
   }
 
   // Ensure we don't mutate target directly
   const output = cloneEnumerableProperties(target);
-  const targetObject = target as Record<string, unknown>;
-  const sourceObject = source as Record<string, unknown>;
 
-  for (const key of Object.keys(sourceObject)) {
-    const sourceValue = sourceObject[key];
+  for (const key of Object.keys(source)) {
+    const sourceValue = source[key];
     let mergedValue: unknown;
 
-    if (Array.isArray(sourceValue)) {
+    if (!isObject(sourceValue)) {
+      mergedValue = sourceValue;
+    } else if (Array.isArray(sourceValue)) {
       // Arrays from the extending value replace the target array entirely.
       mergedValue = cloneEnumerableProperties(sourceValue);
-    } else if (typeof sourceValue === "object" && sourceValue !== null) {
-      const targetValue = Object.hasOwn(targetObject, key) ? targetObject[key] : undefined;
-      mergedValue = deepMerge(targetValue, sourceValue);
     } else {
-      mergedValue = sourceValue;
+      const targetValue = Object.hasOwn(target, key) ? target[key] : undefined;
+      mergedValue = deepMerge(targetValue, sourceValue);
     }
 
     defineDataProperty(output, key, mergedValue);
   }
 
-  return output as T;
+  return output;
 }
 
 /**
@@ -392,12 +394,11 @@ function deepMerge<T>(target: T, source: T): T {
  * property is important for JSON keys such as `__proto__`, which must not invoke Object.prototype's
  * legacy prototype setter.
  */
-function cloneEnumerableProperties(value: object): Record<string, unknown> | unknown[] {
-  const clone: Record<string, unknown> | unknown[] = Array.isArray(value) ? new Array(value.length) : {};
-  const source = value as Record<string, unknown>;
+function cloneEnumerableProperties(value: Record<string, unknown>): Record<string, unknown> | unknown[] {
+  const clone: Record<string, unknown> | unknown[] = Array.isArray(value) ? new Array<unknown>(value.length) : {};
 
-  for (const key of Object.keys(source)) {
-    defineDataProperty(clone, key, source[key]);
+  for (const key of Object.keys(value)) {
+    defineDataProperty(clone, key, value[key]);
   }
 
   return clone;

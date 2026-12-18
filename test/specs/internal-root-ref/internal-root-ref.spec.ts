@@ -27,12 +27,11 @@ describe("Schema with $ref at root level", () => {
   );
 
   it("should dereference successfully", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<typeof dereferencedSchema>();
     const schema = await parser.dereference(path.rel("test/specs/internal-root-ref/internal-root-ref.yaml"));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(dereferencedSchema);
     // Reference equality
-    // @ts-expect-error TS(2532): Object is possibly 'undefined'.
     expect(schema.properties.userId).to.deep.equal(schema.definitions.user.properties.userId);
     expect(parser.$refs.circular).to.equal(false);
   });

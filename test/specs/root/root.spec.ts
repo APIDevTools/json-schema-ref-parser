@@ -33,12 +33,12 @@ describe("Schema with a top-level (root) $ref", () => {
   );
 
   it("should dereference successfully", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<typeof dereferencedSchema>();
     const schema = await parser.dereference(path.rel("test/specs/root/root.yaml"));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(dereferencedSchema);
     // Reference equality
-    expect(schema.properties!.first).to.deep.equal(schema.properties!.last);
+    expect(schema.properties.first).to.deep.equal(schema.properties.last);
     // The "circular" flag should NOT be set
     expect(parser.$refs.circular).to.equal(false);
   });

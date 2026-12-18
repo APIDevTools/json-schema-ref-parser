@@ -24,7 +24,7 @@ async function resolveExternal<S extends object = JSONSchema, O extends ParserOp
   parser: $RefParser<S, O>,
   options: O,
 ) {
-  const nestedMatcher = (options.resolve as Record<string, unknown> | undefined)?.excludedPathMatcher;
+  const nestedMatcher = options.resolve?.excludedPathMatcher;
   if (typeof nestedMatcher === "function") {
     throw new TypeError("Use the top-level resolveExcludedPathMatcher option; resolve keys are resolver plugins.");
   }
@@ -40,8 +40,8 @@ async function resolveExternal<S extends object = JSONSchema, O extends ParserOp
   if (options.resolveExcludedPathMatcher) {
     await resolveExternalWithMatcher(parser, options, options.resolveExcludedPathMatcher, unmatched);
   } else {
-    const root = parser.$refs._root$Ref;
-    await crawl(parser.schema, root.path!, root.dynamicIdScope, parser.$refs, options, unmatched);
+    const root = parser.$refs._getRoot();
+    await crawl(parser.schema, root.path, root.dynamicIdScope, parser.$refs, options, unmatched);
   }
 
   for (const [path, sourcePath] of unmatched) {
@@ -73,7 +73,7 @@ function crawl<S extends object, O extends ParserOptions<S>>(
       return;
     }
     try {
-      const reference = (node as JSONSchema).$ref!;
+      const reference = node.$ref;
       const fromRoot = options.dereference?.externalReferenceResolution === "root";
       const baseUrl = fromRoot ? url.cwd() : dynamicIdScope ? scopeBase : sourcePath;
       // Check access at every occurrence, including cache hits. parse() registers

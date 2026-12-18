@@ -1,7 +1,6 @@
 import * as url from "../util/url.js";
 import { ResolverError } from "../util/errors.js";
-import type { JSONSchema, ResolverOptions } from "../types/index.js";
-import type { FileInfo } from "../types/index.js";
+import type { FileInfo, ResolverOptions } from "../types/index.js";
 
 export default {
   /**
@@ -26,8 +25,8 @@ export default {
     const fs = await import("fs");
     try {
       path = url.toFileSystemPath(file.url);
-    } catch (err: any) {
-      const e = err as Error;
+    } catch (err) {
+      const e = err instanceof Error ? err : new Error(String(err));
       e.message = `Malformed URI: ${file.url}: ${e.message}`;
       throw new ResolverError(e, file.url);
     }
@@ -37,10 +36,10 @@ export default {
     }
     try {
       return await fs.promises.readFile(path);
-    } catch (err: any) {
-      const e = err as Error;
+    } catch (err) {
+      const e = err instanceof Error ? err : new Error(String(err));
       e.message = `Error opening file ${path}: ${e.message}`;
       throw new ResolverError(e, path);
     }
   },
-} as ResolverOptions<JSONSchema>;
+} satisfies ResolverOptions;

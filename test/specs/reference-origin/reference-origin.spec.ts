@@ -51,7 +51,10 @@ describe.skipIf(typeof window !== "undefined")("reference document origin", () =
         $defs: { item: { $id: local, type: "string" } },
         properties: { item: { $ref: local } },
       };
-      const result = await $RefParser.dereference(remote, schema, options);
+      const result = await $RefParser.dereference<{
+        $defs: typeof schema.$defs;
+        properties: { item: typeof schema.$defs.item };
+      }>(remote, schema, options);
       expect(result.properties.item).toBe(result.$defs.item);
     });
 
@@ -61,7 +64,9 @@ describe.skipIf(typeof window !== "undefined")("reference document origin", () =
         properties: { selected: { $ref: remote } },
         $defs: { resource: { $id: remote, properties: { item: { $ref: local } } } },
       };
-      const result = await $RefParser.dereference("file:///schemas/root.json", schema, {
+      const result = await $RefParser.dereference<{
+        properties: { selected: { properties: { item: { type: string } } } };
+      }>("file:///schemas/root.json", schema, {
         ...options,
         resolve: {
           ...options.resolve,

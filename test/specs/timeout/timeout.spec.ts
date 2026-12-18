@@ -1,4 +1,4 @@
-import { describe, it } from "vitest";
+import { assert, describe, it } from "vitest";
 import { expect } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import path from "../../utils/path";
@@ -14,8 +14,7 @@ describe("Timeouts", () => {
       });
       helper.shouldNotGetCalled();
     } catch (err) {
-      expect(err).to.be.an.instanceOf(TimeoutError);
-      // @ts-expect-error TS(2571): Object is of type 'unknown'.
+      assert.instanceOf(err, TimeoutError);
       expect(err.message).to.contain("Dereferencing timeout reached");
     }
   });

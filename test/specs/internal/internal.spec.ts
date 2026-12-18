@@ -27,22 +27,16 @@ describe("Schema with internal $refs", () => {
   );
 
   it("should dereference successfully", async () => {
-    const parser = new $RefParser();
+    const parser = new $RefParser<typeof dereferencedSchema>();
     const schema = await parser.dereference(path.rel("test/specs/internal/internal.yaml"));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(dereferencedSchema);
     // Reference equality
-    // @ts-expect-error TS(2532): Object is possibly 'undefined'.
     expect(schema.properties.name).to.equal(schema.definitions.name);
-    // @ts-expect-error TS(2532): Object is possibly 'undefined'.
     expect(schema.definitions.requiredString)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.definitions.name.properties.first)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.definitions.name.properties.last)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.properties.name.properties.first)
-      // @ts-expect-error TS(2532): Object is possibly 'undefined'.
       .to.equal(schema.properties.name.properties.last);
     // The "circular" flag should NOT be set
     expect(parser.$refs.circular).to.equal(false);

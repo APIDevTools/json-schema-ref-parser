@@ -1,3 +1,49 @@
+const pet = {
+  title: "pet",
+  type: "object",
+  properties: {
+    age: {
+      type: "number",
+    },
+    name: {
+      type: "string",
+    },
+    species: {
+      type: "string",
+      enum: ["cat", "dog", "bird", "fish"],
+    },
+  },
+};
+
+interface ExtendedSchema<Properties> {
+  title: string;
+  description: string;
+  properties: Properties | null;
+}
+
+interface PersonProperties {
+  name: { type: string };
+  pet: typeof pet & { description: string };
+  spouse: ExtendedSchema<PersonProperties>;
+}
+
+interface ParentProperties {
+  name: { type: string };
+  children: { type: string; items: ExtendedSchema<ChildProperties> };
+}
+
+interface ChildProperties {
+  name: { type: string };
+  pet: typeof pet & { description: string };
+  parents: { type: string; items: ExtendedSchema<ParentProperties> };
+}
+
+interface RecursiveChildProperties {
+  name: { type: string };
+  pet: typeof pet & { description: string };
+  children: { type: string; description: string; items: ExtendedSchema<RecursiveChildProperties> };
+}
+
 const dereferencedSchema = {
   self: {
     definitions: {
@@ -10,22 +56,7 @@ const dereferencedSchema = {
     },
   },
 
-  pet: {
-    title: "pet",
-    type: "object",
-    properties: {
-      age: {
-        type: "number",
-      },
-      name: {
-        type: "string",
-      },
-      species: {
-        type: "string",
-        enum: ["cat", "dog", "bird", "fish"],
-      },
-    },
-  },
+  pet,
 
   ancestor: {
     fullyDereferenced: {
@@ -37,21 +68,19 @@ const dereferencedSchema = {
               title: "person",
               description:
                 'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "person".\n',
-              properties: null,
+              properties: null as PersonProperties | null,
             },
             pet: {
               description:
                 'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "pet".\n',
-              title: "pet",
-              type: "object",
-              properties: null,
+              ...pet,
             },
             name: {
               type: "string",
             },
           },
         },
-        pet: null,
+        pet,
       },
     },
 
@@ -60,7 +89,7 @@ const dereferencedSchema = {
         person: {
           $ref: "definitions/person-with-spouse.yaml",
         },
-        pet: null,
+        pet,
       },
     },
   },
@@ -79,7 +108,7 @@ const dereferencedSchema = {
                 title: "child",
                 description:
                   'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "child".\n',
-                properties: null,
+                properties: null as ChildProperties | null,
               },
               type: "array",
             },
@@ -93,23 +122,21 @@ const dereferencedSchema = {
                 title: "parent",
                 description:
                   'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "parent".\n',
-                properties: null,
+                properties: null as ParentProperties | null,
               },
               type: "array",
             },
             pet: {
               description:
                 'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "pet".\n',
-              title: "pet",
-              type: "object",
-              properties: null,
+              ...pet,
             },
             name: {
               type: "string",
             },
           },
         },
-        pet: null,
+        pet,
       },
     },
 
@@ -121,7 +148,7 @@ const dereferencedSchema = {
         child: {
           $ref: "definitions/child-with-parents.yaml",
         },
-        pet: null,
+        pet,
       },
     },
   },
@@ -129,7 +156,7 @@ const dereferencedSchema = {
   indirectAncestor: {
     fullyDereferenced: {
       definitions: {
-        pet: null,
+        pet,
         parent: {
           title: "parent",
           properties: {
@@ -140,7 +167,7 @@ const dereferencedSchema = {
               description:
                 'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "child".\n',
               title: "child",
-              properties: null,
+              properties: null as RecursiveChildProperties | null,
             },
           },
         },
@@ -150,9 +177,7 @@ const dereferencedSchema = {
             pet: {
               description:
                 'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "pet".\n',
-              title: "pet",
-              type: "object",
-              properties: null,
+              ...pet,
             },
             name: {
               type: "string",
@@ -162,7 +187,7 @@ const dereferencedSchema = {
                 description:
                   'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "child".\n',
                 title: "child",
-                properties: null,
+                properties: null as RecursiveChildProperties | null,
               },
               type: "array",
               description: "children",
@@ -174,7 +199,7 @@ const dereferencedSchema = {
 
     ignoreCircular$Refs: {
       definitions: {
-        pet: null,
+        pet,
         parent: {
           $ref: "definitions/parent-with-child.yaml",
         },
@@ -185,43 +210,19 @@ const dereferencedSchema = {
     },
   },
 };
-// @ts-expect-error TS(2322): Type '{ title: string; type: string; properties: {... Remove this comment to see the full error message
-dereferencedSchema.ancestor.fullyDereferenced.definitions.pet =
-  // @ts-expect-error TS(2322): Type '{ title: string; type: string; properties: {... Remove this comment to see the full error message
-  dereferencedSchema.ancestor.ignoreCircular$Refs.definitions.pet =
-  // @ts-expect-error TS(2322): Type '{ title: string; type: string; properties: {... Remove this comment to see the full error message
-  dereferencedSchema.indirect.fullyDereferenced.definitions.pet =
-  // @ts-expect-error TS(2322): Type '{ title: string; type: string; properties: {... Remove this comment to see the full error message
-  dereferencedSchema.indirect.ignoreCircular$Refs.definitions.pet =
-  // @ts-expect-error TS(2322): Type '{ title: string; type: string; properties: {... Remove this comment to see the full error message
-  dereferencedSchema.indirectAncestor.fullyDereferenced.definitions.pet =
-  // @ts-expect-error TS(2322): Type '{ title: string; type: string; properties: {... Remove this comment to see the full error message
-  dereferencedSchema.indirectAncestor.ignoreCircular$Refs.definitions.pet =
-    dereferencedSchema.pet;
 
-dereferencedSchema.ancestor.fullyDereferenced.definitions.person.properties.pet.properties =
-  dereferencedSchema.indirect.fullyDereferenced.definitions.child.properties.pet.properties =
-  dereferencedSchema.indirectAncestor.fullyDereferenced.definitions.child.properties.pet.properties =
-    // @ts-expect-error TS(2531): Object is possibly 'null'.
-    dereferencedSchema.ancestor.fullyDereferenced.definitions.pet.properties;
-
-// @ts-expect-error TS(2322): Type '{ spouse: { title: string; description: stri... Remove this comment to see the full error message
 dereferencedSchema.ancestor.fullyDereferenced.definitions.person.properties.spouse.properties =
   dereferencedSchema.ancestor.fullyDereferenced.definitions.person.properties;
 
-// @ts-expect-error TS(2322): Type '{ parents: { items: { title: string; descrip... Remove this comment to see the full error message
 dereferencedSchema.indirect.fullyDereferenced.definitions.parent.properties.children.items.properties =
   dereferencedSchema.indirect.fullyDereferenced.definitions.child.properties;
 
-// @ts-expect-error TS(2322): Type '{ name: { type: string; }; children: { items... Remove this comment to see the full error message
 dereferencedSchema.indirect.fullyDereferenced.definitions.child.properties.parents.items.properties =
   dereferencedSchema.indirect.fullyDereferenced.definitions.parent.properties;
 
-// @ts-expect-error TS(2322): Type '{ pet: { description: string; title: string;... Remove this comment to see the full error message
 dereferencedSchema.indirectAncestor.fullyDereferenced.definitions.parent.properties.child.properties =
   dereferencedSchema.indirectAncestor.fullyDereferenced.definitions.child.properties;
 
-// @ts-expect-error TS(2322): Type '{ pet: { description: string; title: string;... Remove this comment to see the full error message
 dereferencedSchema.indirectAncestor.fullyDereferenced.definitions.child.properties.children.items.properties =
   dereferencedSchema.indirectAncestor.fullyDereferenced.definitions.child.properties;
 

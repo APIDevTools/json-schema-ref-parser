@@ -4,6 +4,14 @@ import $RefParser from "../../../lib/index.js";
 const root = "https://example.com/source/root.json";
 const target = "https://example.com/target/schema.json";
 
+interface Leaf {
+  type: string;
+}
+
+interface ExtendedProperties<T> {
+  extended: { properties: T };
+}
+
 function options(documents: Record<string, object>) {
   return {
     resolve: {
@@ -24,7 +32,7 @@ function options(documents: Record<string, object>) {
 
 describe("extended reference sibling scopes", () => {
   it.each([false, true])("keeps source and inherited nested scopes (cached: %s)", async (cached) => {
-    const result = await $RefParser.dereference(
+    const result = await $RefParser.dereference<ExtendedProperties<{ sibling: Leaf; inherited: Leaf }>>(
       root,
       {
         ...(cached ? { plain: { $ref: target } } : {}),
@@ -41,7 +49,13 @@ describe("extended reference sibling scopes", () => {
   });
 
   it("keeps siblings of a cached circular target in the source document", async () => {
-    const result = await $RefParser.dereference(
+    interface CircularTarget {
+      properties: { self: CircularTarget };
+    }
+    const result = await $RefParser.dereference<{
+      plain: CircularTarget;
+      extended: CircularTarget & { sibling: Leaf };
+    }>(
       root,
       {
         plain: { $ref: target },
@@ -62,7 +76,9 @@ describe("extended reference sibling scopes", () => {
 
   it("preserves each origin through a chain of extended references", async () => {
     const intermediate = "https://example.com/intermediate/schema.json";
-    const result = await $RefParser.dereference(
+    const result = await $RefParser.dereference<
+      ExtendedProperties<{ source: Leaf; intermediate: Leaf; inherited: Leaf }>
+    >(
       root,
       { extended: { $ref: intermediate, properties: { source: { $ref: "child.json" } } } },
       options({
@@ -85,7 +101,7 @@ describe("extended reference sibling scopes", () => {
     ["https://json-schema.org/draft/2020-12/schema", "$id"],
     ["http://json-schema.org/draft-04/schema#", "id"],
   ])("keeps nested source and target identifier scopes separate (%s)", async ($schema, keyword) => {
-    const result = await $RefParser.dereference(
+    const result = await $RefParser.dereference<ExtendedProperties<{ config: { source: Leaf; inherited: Leaf } }>>(
       root,
       {
         $schema,
@@ -113,7 +129,9 @@ describe("extended reference sibling scopes", () => {
   });
 
   it("keeps sibling provenance when a merged child inherits another reference", async () => {
-    const result = await $RefParser.dereference(
+    const result = await $RefParser.dereference<
+      ExtendedProperties<{ config: { properties: { source: Leaf; inherited: Leaf } } }>
+    >(
       root,
       {
         extended: {
@@ -159,7 +177,9 @@ describe("extended reference sibling scopes", () => {
       "https://example.com/source/child.json": { type: "number" },
       "https://example.com/target/child.json": { type: "string" },
     });
-    const result = await $RefParser.dereference(
+    const result = await $RefParser.dereference<{
+      extended: { ignored: typeof ignored; sibling: Leaf; inherited: Leaf };
+    }>(
       root,
       { extended: { $ref: target, ignored, sibling: { $ref: "child.json" } } },
       {
@@ -182,7 +202,7 @@ describe("extended reference sibling scopes", () => {
       },
     };
     const excludedPathMatcher = (path: string) => path === "#/target";
-    const result = await $RefParser.dereference(
+    const result = await $RefParser.dereference<{ value: { field: { own: boolean } } }>(
       {
         target: base,
         value: { $ref: "#/target", field: { own: true } },

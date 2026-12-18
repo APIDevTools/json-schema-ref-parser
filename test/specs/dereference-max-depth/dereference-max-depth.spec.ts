@@ -1,10 +1,12 @@
 import { describe, it, expect } from "vitest";
 import $RefParser from "../../../lib/index.js";
 
+type NestedSchema = { type: "string" } | { type: "object"; properties: { nested: NestedSchema } };
+
 describe("Dereference max depth", () => {
   it("should throw RangeError when max depth is exceeded", async () => {
     // Build a deeply nested schema that exceeds the default max depth
-    let schema: any = { type: "string" };
+    let schema: NestedSchema = { type: "string" };
     for (let i = 0; i < 600; i++) {
       schema = {
         type: "object",
@@ -21,7 +23,7 @@ describe("Dereference max depth", () => {
 
   it("should allow configuring max depth", async () => {
     // Build a schema that's 20 levels deep
-    let schema: any = { type: "string" };
+    let schema: NestedSchema = { type: "string" };
     for (let i = 0; i < 20; i++) {
       schema = {
         type: "object",
@@ -37,7 +39,7 @@ describe("Dereference max depth", () => {
     await expect(parser.dereference(schema, { dereference: { maxDepth: 5 } })).rejects.toThrow(RangeError);
 
     // Should succeed with a higher max depth
-    const parser2 = new $RefParser();
+    const parser2 = new $RefParser<NestedSchema>();
     const result = await parser2.dereference(schema, { dereference: { maxDepth: 50 } });
     expect(result).toBeDefined();
     expect(result.type).toBe("object");
@@ -60,7 +62,7 @@ describe("Dereference max depth", () => {
       }),
     ).to.deep.equal({ type: "string" });
 
-    const dereferenced = await new $RefParser().dereference(createReferenceChain(600), {
+    const dereferenced = await new $RefParser<{ entry: { type: string } }>().dereference(createReferenceChain(600), {
       dereference: { maxDepth: 1_000 },
     });
     expect(dereferenced.entry).to.deep.equal({ type: "string" });
@@ -75,7 +77,7 @@ describe("Dereference max depth", () => {
       },
     };
 
-    const parser = new $RefParser();
+    const parser = new $RefParser<typeof schema>();
     const result = await parser.dereference(schema);
     expect(result.type).toBe("object");
     expect(result.properties.name.type).toBe("string");

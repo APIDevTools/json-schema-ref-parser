@@ -4,6 +4,24 @@ import $RefParser from "../../../lib/index.js";
 const rootUrl = "mem://api/openapi.yaml";
 const petUrl = "mem://api/schemas/pet.yaml";
 
+interface Reference {
+  $ref: string;
+}
+
+interface ErrorSchema {
+  type: string;
+}
+
+interface PetDocument<PetError = ErrorSchema, RootError = ErrorSchema> {
+  components: {
+    schemas: {
+      Pet: { $id?: string; properties: { lastError: PetError; ownError?: PetError } };
+      Error: RootError;
+      ErrorDetails?: ErrorSchema;
+    };
+  };
+}
+
 function resolverFor(documents: Record<string, string>) {
   return {
     file: false as const,
@@ -19,6 +37,12 @@ function resolverFor(documents: Record<string, string>) {
       },
     },
   };
+}
+
+function relocatePetDocument(bundled: PetDocument<Reference, ErrorSchema | Reference>) {
+  return $RefParser.dereference<PetDocument>("mem://relocated/bundled.yaml", structuredClone(bundled), {
+    resolve: resolverFor({}),
+  });
 }
 
 describe("bundling references from an external file back to the root (issue #434)", () => {
@@ -46,7 +70,7 @@ properties:
 `,
         };
 
-        const bundled = await $RefParser.bundle(rootUrl, {
+        const bundled = await $RefParser.bundle<PetDocument<Reference>>(rootUrl, {
           resolve: resolverFor(documents),
           ...(optimizeInternalRefs === false ? { bundle: { optimizeInternalRefs } } : {}),
         });
@@ -57,9 +81,7 @@ properties:
 
         // The bundled document must work at a different location without the
         // original source files, including when ref optimization is disabled.
-        const dereferenced = await $RefParser.dereference("mem://relocated/bundled.yaml", structuredClone(bundled), {
-          resolve: resolverFor({}),
-        });
+        const dereferenced = await relocatePetDocument(bundled);
         expect(dereferenced.components.schemas.Pet.properties.lastError).toBe(dereferenced.components.schemas.Error);
       });
     }
@@ -86,16 +108,14 @@ properties:
 `,
     };
 
-    const bundled = await $RefParser.bundle(rootUrl, {
+    const bundled = await $RefParser.bundle<PetDocument<Reference, Reference>>(rootUrl, {
       resolve: resolverFor(documents),
       bundle: { optimizeInternalRefs: false },
     });
 
     expect(bundled.components.schemas.Pet.properties.lastError.$ref).toBe("#/components/schemas/Error");
     expect(bundled.components.schemas.Error.$ref).toBe("#/components/schemas/ErrorDetails");
-    const dereferenced = await $RefParser.dereference("mem://relocated/bundled.yaml", structuredClone(bundled), {
-      resolve: resolverFor({}),
-    });
+    const dereferenced = await relocatePetDocument(bundled);
     expect(dereferenced.components.schemas.Pet.properties.lastError).toBe(dereferenced.components.schemas.ErrorDetails);
   });
 
@@ -114,14 +134,17 @@ properties:
         use: { $ref: "#/$defs/alias" },
       };
 
-      const bundled = await $RefParser.bundle(schema, {
+      const bundled = await $RefParser.bundle<typeof schema>(schema, {
         ...(optimizeInternalRefs === false ? { bundle: { optimizeInternalRefs } } : {}),
       });
 
       expect(bundled.use.$ref).toBe(optimizeInternalRefs === false ? "#/$defs/alias" : "mem://nested#/$defs/value");
-      const dereferenced = await $RefParser.dereference(structuredClone(bundled), {
-        resolve: resolverFor({}),
-      });
+      const dereferenced = await $RefParser.dereference<{ use: typeof schema.$defs.nested.$defs.value }>(
+        structuredClone(bundled),
+        {
+          resolve: resolverFor({}),
+        },
+      );
       expect(dereferenced.use).toEqual({ type: "integer" });
     });
 
@@ -152,7 +175,7 @@ $defs:
 `,
       };
 
-      const bundled = await $RefParser.bundle(rootUrl, {
+      const bundled = await $RefParser.bundle<PetDocument<Reference>>(rootUrl, {
         resolve: resolverFor(documents),
         ...(optimizeInternalRefs === false ? { bundle: { optimizeInternalRefs } } : {}),
       });
@@ -160,11 +183,9 @@ $defs:
       expect(bundled.components.schemas.Pet.$id).toBe(petUrl);
       const rootReference = bundled.components.schemas.Pet.properties.lastError.$ref;
       expect(new URL(rootReference, petUrl).href).toBe(`${rootUrl}#/components/schemas/Error`);
-      expect(bundled.components.schemas.Pet.properties.ownError.$ref).toBe("#/$defs/Error");
+      expect(bundled.components.schemas.Pet.properties.ownError?.$ref).toBe("#/$defs/Error");
 
-      const dereferenced = await $RefParser.dereference("mem://relocated/bundled.yaml", structuredClone(bundled), {
-        resolve: resolverFor({}),
-      });
+      const dereferenced = await relocatePetDocument(bundled);
       expect(dereferenced.components.schemas.Pet.properties.lastError).toBe(dereferenced.components.schemas.Error);
       expect(dereferenced.components.schemas.Pet.properties.ownError).toEqual({ type: "integer" });
     });

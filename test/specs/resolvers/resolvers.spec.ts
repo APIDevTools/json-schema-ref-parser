@@ -1,5 +1,6 @@
-import { describe, it } from "vitest";
-import { expect } from "vitest";
+import type * as http from "node:http";
+import type * as https from "node:https";
+import { assert, describe, expect, it } from "vitest";
 import type { FileInfo } from "../../../lib/index.js";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
@@ -7,7 +8,6 @@ import path from "../../utils/path.js";
 import parsedSchema from "./parsed.js";
 import dereferencedSchema from "./dereferenced.js";
 import { ResolverError, UnmatchedResolverError, JSONParserErrorGroup } from "../../../lib/util/errors.js";
-import type { ParserOptions } from "../../../lib/options";
 
 const selfSignedKey = `-----BEGIN PRIVATE KEY-----
 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgtssiJGf4HoTmOR7a
@@ -26,7 +26,7 @@ mJf0C5aIMmJS5ZMmqUv6QrMeTkhHn+8OQw8=
 -----END CERTIFICATE-----`;
 
 async function withSelfSignedHttpsServer(run: (schemaUrl: string) => Promise<void>) {
-  const { createServer } = await import(["node", "https"].join(":"));
+  const { createServer }: typeof https = await import(["node", "https"].join(":"));
   const server = createServer({ key: selfSignedKey, cert: selfSignedCert }, (_request, response) => {
     response.writeHead(200, { "Content-Type": "application/json" });
     response.end(JSON.stringify({ type: "object", properties: { secure: { type: "boolean" } } }));
@@ -73,8 +73,8 @@ describe("options.resolve", () => {
       await $RefParser.dereference(path.abs("test/specs/resolvers/resolvers.yaml"));
       helper.shouldNotGetCalled();
     } catch (err) {
-      expect(err).to.be.an.instanceOf(SyntaxError);
-      expect((err as Error).message).to.equal('Unable to resolve $ref pointer "foo://bar.baz"');
+      assert.instanceOf(err, SyntaxError);
+      expect(err.message).to.equal('Unable to resolve $ref pointer "foo://bar.baz"');
     }
   });
 
@@ -91,7 +91,7 @@ describe("options.resolve", () => {
           read: { Foo: { Baz: "hello world" } },
         },
       },
-    } as ParserOptions);
+    });
 
     expect(schema).to.deep.equal(dereferencedSchema);
   });
@@ -102,13 +102,13 @@ describe("options.resolve", () => {
         // A custom resolver for "foo://" URLs
         foo: {
           canRead: /^foo:\/\//i,
-          read(_file: any) {
+          read() {
             return { bar: { baz: "hello world" } };
           },
         },
         bar: {
           canRead: /^bar:\/\//i,
-          read(_file: any) {
+          read() {
             return { Foo: { Baz: "hello world" } };
           },
         },
@@ -129,7 +129,7 @@ describe("options.resolve", () => {
         async read(file: FileInfo) {
           const requestUrl = new URL(file.url);
           const moduleName = requestUrl.protocol === "https:" ? "node:https" : "node:http";
-          const { request } = await import(moduleName);
+          const { request }: typeof https | typeof http = await import(moduleName);
 
           return await new Promise<Buffer>((resolve, reject) => {
             const req = request(
@@ -138,7 +138,7 @@ describe("options.resolve", () => {
                 method: "GET",
                 ...(requestUrl.protocol === "https:" ? { rejectUnauthorized: false } : {}),
               },
-              (res: any) => {
+              (res) => {
                 const chunks: Buffer[] = [];
 
                 res.on("data", (chunk: string | Buffer) => {
@@ -163,7 +163,7 @@ describe("options.resolve", () => {
             http: false,
             insecureHttp: insecureHttpResolver,
           },
-        } as ParserOptions,
+        },
       );
 
       expect(schema).to.deep.equal({
@@ -183,15 +183,15 @@ describe("options.resolve", () => {
         // A custom resolver for "foo://" URLs
         foo: {
           canRead: /^foo:\/\//i,
-          read(_file: any) {
+          read() {
             return { bar: { baz: "hello world" } };
           },
         },
         // A custom resolver with uppercase symbols
         bar: {
           canRead: /^bar:\/\//i,
-          read(_file: any) {
-            expect(_file.url).to.be.equal("bar://Foo.Baz");
+          read(file) {
+            expect(file.url).to.be.equal("bar://Foo.Baz");
 
             return { Foo: { Baz: "hello world" } };
           },
@@ -206,8 +206,11 @@ describe("options.resolve", () => {
     const rootPath = path.abs("test/specs/resolvers/resolvers.yaml");
     const rootUrl = path.unixify(path.abs("test/specs/resolvers/resolvers.yaml"));
     const petUrl = path.unixify(path.abs("test/specs/resolvers/definitions/pet.yaml"));
-    let canReadInfo: Pick<FileInfo, "url" | "reference" | "baseUrl" | "hash"> | undefined;
-    let readInfo: Pick<FileInfo, "url" | "reference" | "baseUrl" | "hash"> | undefined;
+    function referenceInfo({ url, reference, baseUrl, hash }: FileInfo) {
+      return { url, reference, baseUrl, hash };
+    }
+    let canReadInfo: ReturnType<typeof referenceInfo> | undefined;
+    let readInfo: ReturnType<typeof referenceInfo> | undefined;
 
     const schema = await $RefParser.dereference(
       rootPath,
@@ -224,21 +227,11 @@ describe("options.resolve", () => {
           relativeFile: {
             order: 1,
             canRead(file: FileInfo) {
-              canReadInfo = {
-                url: file.url,
-                reference: file.reference,
-                baseUrl: file.baseUrl,
-                hash: file.hash,
-              };
+              canReadInfo = referenceInfo(file);
               return file.reference === "definitions/pet.yaml";
             },
             async read(file: FileInfo) {
-              readInfo = {
-                url: file.url,
-                reference: file.reference,
-                baseUrl: file.baseUrl,
-                hash: file.hash,
-              };
+              readInfo = referenceInfo(file);
 
               return {
                 title: "pet",
@@ -309,7 +302,7 @@ describe("options.resolve", () => {
       },
     };
 
-    const remotes: Record<string, unknown> = {
+    const remotes: Record<string, Record<string, unknown>> = {
       "c:/b.json": {
         inner: {
           bName: "b",
@@ -351,7 +344,7 @@ describe("options.resolve", () => {
           },
         },
       },
-    } as ParserOptions);
+    });
 
     expect(seenUrls).toEqual(["c:/b.json", "c:/models/c.json", "d:/network.json"]);
     expect(schema).toEqual({
@@ -373,13 +366,13 @@ describe("options.resolve", () => {
         // A custom resolver for "foo://" URLs
         foo: {
           canRead: /^foo:\/\//i,
-          read(_file: any, callback: any) {
+          read(_file, callback) {
             callback(null, { bar: { baz: "hello world" } });
           },
         },
         bar: {
           canRead: /^bar:\/\//i,
-          read(_file: any, callback: any) {
+          read(_file, callback) {
             callback(null, { Foo: { Baz: "hello world" } });
           },
         },
@@ -395,13 +388,13 @@ describe("options.resolve", () => {
           // A custom resolver for "foo://" URLs
           foo: {
             canRead: /^foo:\/\//i,
-            read(_file: any) {
+            read() {
               return Promise.resolve({ bar: { baz: "hello world" } });
             },
           },
           bar: {
             canRead: /^bar:\/\//i,
-            read(_file: any) {
+            read() {
               return Promise.resolve({ Foo: { Baz: "hello world" } });
             },
           },
@@ -418,7 +411,7 @@ describe("options.resolve", () => {
         badResolver: {
           order: 1,
           canRead: true,
-          read(_file: any) {
+          read() {
             throw new Error("BOMB!!!");
           },
         },
@@ -436,24 +429,24 @@ describe("options.resolve", () => {
     expect(schema).to.deep.equal(dereferencedSchema);
   });
 
-  it("should normalize errors thrown by resolvers", async () => {
+  it("should normalize errors thrown by the file resolver", async () => {
     try {
-      await $RefParser.dereference({ $ref: path.abs("test/specs/resolvers/resolvers.yaml") }, {
-        resolve: {
-          // A custom resolver that always fails
-          file: {
-            order: 1,
-            canRead: true,
-            parse() {
-              throw new Error("Woops");
+      await $RefParser.dereference(
+        { $ref: path.abs("test/specs/resolvers/resolvers.yaml") },
+        {
+          resolve: {
+            // Force the file resolver to try the fixture's unsupported foo:// URL.
+            file: {
+              order: 1,
+              canRead: true,
             },
           },
         },
-      } as ParserOptions);
+      );
       helper.shouldNotGetCalled();
     } catch (err) {
-      expect(err).to.be.instanceof(ResolverError);
-      expect((err as ResolverError).message).to.contain("Error opening file");
+      assert.instanceOf(err, ResolverError);
+      expect(err.message).to.contain("Error opening file");
     }
   });
 
@@ -474,7 +467,7 @@ describe("options.resolve", () => {
       helper.shouldNotGetCalled();
     } catch (err) {
       // would time out otherwise
-      expect(err).to.be.an.instanceOf(ResolverError);
+      assert.instanceOf(err, ResolverError);
     }
   });
 
@@ -517,16 +510,14 @@ describe("options.resolve", () => {
       });
       helper.shouldNotGetCalled();
     } catch (err) {
-      expect(err).to.be.instanceof(JSONParserErrorGroup);
-      // @ts-expect-error TS(2571): Object is of type 'unknown'.
+      assert.instanceOf(err, JSONParserErrorGroup);
       expect(err.errors.length).to.equal(1);
-      // @ts-expect-error TS(2571): Object is of type 'unknown'.
       expect(err.errors).to.containSubset([
         {
           name: UnmatchedResolverError.name,
-          message: (message: any) => message.startsWith("Could not find resolver for"),
+          message: (message: string) => message.startsWith("Could not find resolver for"),
           path: [],
-          source: (message: any) => message.endsWith("specs/resolvers/resolvers.yaml"),
+          source: (message: string) => message.endsWith("specs/resolvers/resolvers.yaml"),
         },
       ]);
     }
@@ -544,14 +535,14 @@ describe("options.resolve", () => {
           custom: {
             order: 1,
             canRead: /^custom:\/\//i,
-            read(file: FileInfo, callback?: (error: Error | null, data: string | null) => any) {
+            read(file, callback) {
               console.log(file.url);
               parsed = file.url;
-              callback?.(null, "custom://Path/Is/Case/Sensitive");
+              callback(null, "custom://Path/Is/Case/Sensitive");
             },
           },
         },
-      } as ParserOptions,
+      },
     );
     expect(parsed).to.equal("custom://Path/Is/Case/Sensitive");
   });
@@ -576,7 +567,7 @@ describe("options.resolve", () => {
             },
           },
         },
-      } as ParserOptions,
+      },
     );
 
     expect(receivedUrl).toBe("https://example.com/schemas/%7Bid%7D/person%20schema.json");
@@ -605,7 +596,7 @@ describe("options.resolve", () => {
             },
           },
         },
-      } as ParserOptions,
+      },
     );
 
     expect(receivedUrl).toBe(ref);
@@ -630,8 +621,8 @@ describe("options.resolve", () => {
         await $RefParser.dereference({ $ref: unsafeUrl });
         helper.shouldNotGetCalled();
       } catch (err) {
-        expect(err).to.be.an.instanceOf(Error);
-        expect((err as Error).message).to.contain("Unable to resolve $ref pointer");
+        assert.instanceOf(err, Error);
+        expect(err.message).to.contain("Unable to resolve $ref pointer");
       }
     }
   });
@@ -646,11 +637,14 @@ describe("options.resolve", () => {
       },
     };
 
-    const schema = await $RefParser.dereference({ $ref: "http://localhost/schema.json" }, {
-      resolve: {
-        http: mockHttpResolver,
+    const schema = await $RefParser.dereference(
+      { $ref: "http://localhost/schema.json" },
+      {
+        resolve: {
+          http: mockHttpResolver,
+        },
       },
-    } as ParserOptions);
+    );
 
     expect(schema).to.deep.equal({
       type: "object",
@@ -694,7 +688,7 @@ describe("options.resolve", () => {
         resolve: {
           http: mockHttpResolver,
         },
-      } as ParserOptions,
+      },
     );
 
     expect(schema).to.deep.equal({

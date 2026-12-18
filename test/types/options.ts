@@ -32,7 +32,7 @@ const pathOnlyOptions: ParserOptions = {
 
 const custom = valueAwareOptions.resolve?.custom;
 if (custom && typeof custom !== "boolean") {
-  custom.canRead;
+  void custom.canRead;
 }
 
 const invalidMatcher: ParserOptions = {

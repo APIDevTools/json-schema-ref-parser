@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { JSONSchema7 } from "json-schema";
 import $RefParser from "../../../lib/index.js";
 
 const rootUrl = "mem://schemas/root.json";
@@ -20,21 +21,33 @@ function resolverFor(documents: Record<string, unknown>) {
   };
 }
 
-async function bundleAndDereference(documents: Record<string, unknown>) {
+interface Definitions<A, B> {
+  $defs: { A: A; B: B };
+}
+
+interface Person {
+  properties: { name: JSONSchema7 };
+}
+
+async function bundleAndDereference<Bundled extends object, Resolved extends object = Bundled>(
+  documents: Record<string, unknown>,
+) {
   const resolve = resolverFor(documents);
-  const bundled: any = await new $RefParser().bundle(rootUrl, { resolve });
-  const fromBundle: any = await new $RefParser().dereference(
-    "mem://relocated/bundle.json",
-    JSON.parse(JSON.stringify(bundled)),
-    { resolve: resolverFor({}) },
-  );
-  const fromFiles: any = await new $RefParser().dereference(rootUrl, { resolve });
+  const bundled = await new $RefParser<Bundled>().bundle(rootUrl, { resolve });
+  const relocated: unknown = JSON.parse(JSON.stringify(bundled));
+  const fromBundle = await new $RefParser<Resolved>().dereference("mem://relocated/bundle.json", relocated, {
+    resolve: resolverFor({}),
+  });
+  const fromFiles = await new $RefParser<Resolved>().dereference(rootUrl, { resolve });
   return { bundled, fromBundle, fromFiles };
 }
 
 describe("bundling extended $refs to the same target (issue #440)", () => {
   it("does not point an extended $ref at another extended $ref", async () => {
-    const { bundled, fromBundle, fromFiles } = await bundleAndDereference({
+    interface WithStatus {
+      properties: { status: { type: string; description?: string; nullable?: boolean } };
+    }
+    const { bundled, fromBundle, fromFiles } = await bundleAndDereference<Definitions<WithStatus, WithStatus>>({
       "mem://schemas/status.json": { type: "string" },
       "mem://schemas/a.json": {
         type: "object",
@@ -59,7 +72,7 @@ describe("bundling extended $refs to the same target (issue #440)", () => {
   });
 
   it("does not point a sub-path $ref beneath a key that an extended $ref overrides", async () => {
-    const { bundled, fromBundle, fromFiles } = await bundleAndDereference({
+    const { bundled, fromBundle, fromFiles } = await bundleAndDereference<Definitions<Person, JSONSchema7>>({
       "mem://schemas/person.json": {
         type: "object",
         properties: { name: { type: "string" } },
@@ -78,7 +91,10 @@ describe("bundling extended $refs to the same target (issue #440)", () => {
   });
 
   it("still remaps a sub-path $ref beneath keys that an extended $ref leaves alone", async () => {
-    const { bundled, fromBundle, fromFiles } = await bundleAndDereference({
+    const { bundled, fromBundle, fromFiles } = await bundleAndDereference<
+      Definitions<Person, { $ref: string }>,
+      Definitions<Person, JSONSchema7>
+    >({
       "mem://schemas/person.json": {
         type: "object",
         properties: { name: { type: "string" } },
@@ -105,7 +121,12 @@ describe("bundling extended $refs to the same target (issue #440)", () => {
         },
       });
       const bundled = await $RefParser.bundle(rootUrl, root, { resolve, bundle: { optimizeInternalRefs } });
-      const restored: any = await $RefParser.dereference(
+      interface RecursiveNode {
+        description?: string;
+        title?: string;
+        properties: { left: RecursiveNode; right: RecursiveNode };
+      }
+      const restored = await $RefParser.dereference<{ $defs: { A: RecursiveNode } }>(
         "mem://elsewhere/round-trip.json",
         JSON.parse(JSON.stringify(bundled)),
         { resolve: resolverFor({}) },
@@ -135,11 +156,19 @@ describe("bundling extended $refs to the same target (issue #440)", () => {
           "node.json": { type: "boolean" },
         },
       };
-      const bundled: any = await $RefParser.bundle(rootUrl, schema, { resolve, bundle: { optimizeInternalRefs } });
+      const bundled = await $RefParser.bundle<{ $defs: Record<string, JSONSchema7> }>(rootUrl, schema, {
+        resolve,
+        bundle: { optimizeInternalRefs },
+      });
       const json = JSON.stringify(bundled);
       expect(json.split(nodeUrl)).toHaveLength(2);
       expect(bundled.$defs["node.json"]).toEqual({ type: "boolean" });
-      const restored: any = await $RefParser.dereference("mem://elsewhere/round-trip.json", JSON.parse(json), {
+      interface WithLeaves {
+        properties: { first: JSONSchema7; second: JSONSchema7 };
+      }
+      const restored = await $RefParser.dereference<
+        Definitions<WithLeaves & { title: string }, WithLeaves & { description: string }>
+      >("mem://elsewhere/round-trip.json", JSON.parse(json), {
         resolve: resolverFor({}),
       });
       expect(restored.$defs.A.title).toBe("first");
@@ -166,9 +195,13 @@ describe("bundling extended $refs to the same target (issue #440)", () => {
     });
     const json = JSON.stringify(bundled);
     expect(json.split(id)).toHaveLength(2);
-    const restored: any = await $RefParser.dereference("mem://elsewhere/bundle.json", JSON.parse(json), {
-      resolve: resolverFor({}),
-    });
+    const restored = await $RefParser.dereference<Definitions<{ properties: { nested: JSONSchema7 } }, JSONSchema7>>(
+      "mem://elsewhere/bundle.json",
+      JSON.parse(json),
+      {
+        resolve: resolverFor({}),
+      },
+    );
     expect(restored.$defs.A.properties.nested.description).toBe("first");
     expect(restored.$defs.B).toEqual({ $id: id, type: "string" });
   });
@@ -185,18 +218,41 @@ describe("bundling extended $refs to the same target (issue #440)", () => {
         },
       });
       const bundled = await $RefParser.bundle(rootUrl, schema, { resolve });
-      const restored: any = await $RefParser.dereference(
+      interface SelfReference {
+        description?: string;
+        title?: string;
+        type: string;
+        properties: { child: SelfReference };
+      }
+      const restored = await $RefParser.dereference<SelfReference | SelfReference[]>(
         "mem://relocated/bundle.json",
         JSON.parse(JSON.stringify(bundled)),
         { resolve: resolverFor({}) },
       );
-      const value = rootShape === "array" ? restored[0] : restored;
+      expect(Array.isArray(restored)).toBe(rootShape === "array");
+      const value = Array.isArray(restored) ? restored[0] : restored;
       expect(value.description).toBe("outer");
       expect(value.properties.child.title).toBe("inner");
       expect(value.properties.child.type).toBe("object");
       expect(value.properties.child).not.toHaveProperty("description");
     });
   }
+
+  it("preserves non-object $defs values when embedding a shared resource", async () => {
+    const nodeUrl = "mem://schemas/node.json";
+    const schema = {
+      $defs: null,
+      a: { $ref: nodeUrl, $defs: "reserved", title: "first" },
+      b: { $ref: nodeUrl, title: "second" },
+    };
+    const bundled = await $RefParser.bundle(rootUrl, schema, {
+      resolve: resolverFor({ [nodeUrl]: { $id: nodeUrl, type: "string" } }),
+    });
+    expect(bundled).toMatchObject({
+      $defs: null,
+      a: { $defs: "reserved", _$defs: { "node.json": { $id: nodeUrl, type: "string" } } },
+    });
+  });
 
   it("uses valid OpenAPI component names for shared resources", async () => {
     const nodeUrl = "mem://schemas/n%C3%B8de%20file.json";
@@ -211,13 +267,16 @@ describe("bundling extended $refs to the same target (issue #440)", () => {
       },
     };
     const resolve = resolverFor({ [nodeUrl]: { $id: nodeUrl, type: "string" } });
-    const bundled: any = await $RefParser.bundle(rootUrl, root, { resolve });
+    interface OpenAPIDocument {
+      components: { schemas: Record<string, JSONSchema7> };
+    }
+    const bundled = await $RefParser.bundle<OpenAPIDocument>(rootUrl, root, { resolve });
     expect(bundled).not.toHaveProperty("$defs");
     expect(bundled.components.schemas["node.json"]).toEqual({ type: "boolean" });
     expect(Object.keys(bundled.components.schemas).every((key) => /^[a-zA-Z0-9._-]+$/.test(key))).toBe(true);
-    const definitions = Object.values(bundled.components.schemas).filter((schema: any) => schema.$id === nodeUrl);
+    const definitions = Object.values(bundled.components.schemas).filter((schema) => schema.$id === nodeUrl);
     expect(definitions).toEqual([{ $id: nodeUrl, type: "string" }]);
-    const restored: any = await $RefParser.dereference(
+    const restored = await $RefParser.dereference<OpenAPIDocument>(
       "mem://elsewhere/round-trip.json",
       JSON.parse(JSON.stringify(bundled)),
       { resolve: resolverFor({}) },

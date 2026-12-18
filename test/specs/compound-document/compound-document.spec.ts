@@ -25,7 +25,7 @@ describe("Compound schema documents", () => {
       },
     };
 
-    const bundled = await $RefParser.bundle(schema);
+    const bundled = await $RefParser.bundle<typeof schema>(schema);
 
     expect(bundled.properties.shipping_address.$ref).toBe("/schemas/address");
     expect(bundled.properties.billing_address.$ref).toBe("/schemas/address");

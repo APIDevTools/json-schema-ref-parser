@@ -5,9 +5,9 @@ import binaryParser from "./parsers/binary.js";
 import fileResolver from "./resolvers/file.js";
 import httpResolver from "./resolvers/http.js";
 
-import type { HTTPResolverOptions, JSONSchema, JSONSchemaObject, Plugin, ResolverOptions } from "./types/index.js";
+import type { HTTPResolverOptions, JSONSchema, Plugin, ResolverOptions } from "./types/index.js";
 
-export type DeepPartial<T> = T extends (...args: never[]) => unknown
+export type DeepPartial<T> = T extends ((...args: never[]) => unknown) | RegExp | readonly unknown[] | ArrayBufferView
   ? T
   : T extends object
     ? {
@@ -35,11 +35,11 @@ export interface BundleOptions {
    * Callback invoked during bundling.
    *
    * @argument {string} path - The path being processed (ie. the `$ref` string)
-   * @argument {JSONSchemaObject} value - The JSON-Schema that the `$ref` resolved to
-   * @argument {JSONSchemaObject} parent - The parent of the processed object
+   * @argument value - The value at this reference, including scalars and custom parser output
+   * @argument parent - The parent of the processed object
    * @argument {string} parentPropName - The prop name of the parent object whose value was processed
    */
-  onBundle?(path: string, value: JSONSchemaObject, parent?: JSONSchemaObject, parentPropName?: string): void;
+  onBundle?(path: string, value: unknown, parent: Record<string, unknown>, parentPropName: string): void;
 
   /**
    * Whether to optimize internal `$ref` paths by following intermediate `$ref` chains and
@@ -80,11 +80,11 @@ export interface DereferenceOptions {
    * Callback invoked during dereferencing.
    *
    * @argument {string} path - The path being dereferenced (ie. the `$ref` string)
-   * @argument {JSONSchemaObject} value - The JSON-Schema that the `$ref` resolved to
-   * @argument {JSONSchemaObject} parent - The parent of the dereferenced object
+   * @argument value - The value at this reference, including scalars and custom parser output
+   * @argument parent - The parent of the dereferenced object
    * @argument {string} parentPropName - The prop name of the parent object whose value was dereferenced
    */
-  onDereference?(path: string, value: JSONSchemaObject, parent?: JSONSchemaObject, parentPropName?: string): void;
+  onDereference?(path: string, value: unknown, parent: Record<string, unknown>, parentPropName: string): void;
 
   /**
    * An array of properties to preserve when dereferencing a `$ref` schema. Useful if you want to
@@ -149,11 +149,11 @@ export interface $RefParserOptions<S extends object = JSONSchema> {
    * JSON Schema `$Ref` Parser comes with built-in JSON, YAML, plain-text, and binary parsers, any of which you can configure or disable. You can also add your own custom parsers if you want.
    */
   parse: {
-    json?: Plugin | boolean;
-    yaml?: Plugin | boolean;
-    binary?: Plugin | boolean;
-    text?: Plugin | boolean;
-    [key: string]: Plugin | boolean | undefined;
+    json?: Plugin<S> | boolean;
+    yaml?: Plugin<S> | boolean;
+    binary?: Plugin<S> | boolean;
+    text?: Plugin<S> | boolean;
+    [key: string]: Plugin<S> | boolean | undefined;
   };
 
   /**
@@ -223,8 +223,8 @@ export interface $RefParserOptions<S extends object = JSONSchema> {
   timeoutMs?: number;
 }
 
-export const getJsonSchemaRefParserDefaultOptions = () => {
-  const defaults = {
+export const getJsonSchemaRefParserDefaultOptions = <S extends object = JSONSchema>(): $RefParserOptions<S> => {
+  return {
     /**
      * Determines how different types of files will be parsed.
      *
@@ -300,24 +300,19 @@ export const getJsonSchemaRefParserDefaultOptions = () => {
        * @type {function}
        */
       excludedPathMatcher: defaultDereferenceExcludedPathMatcher,
-      referenceResolution: "relative",
+      externalReferenceResolution: "relative",
       mergeKeys: true,
     },
 
     mutateInputSchema: true,
-  } as $RefParserOptions<JSONSchema>;
-  return defaults;
+  };
 };
 
-export const getNewOptions = <S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-  options: O | undefined,
-): O & $RefParserOptions<S> => {
-  const newOptions = getJsonSchemaRefParserDefaultOptions();
-  if (options) {
-    merge(newOptions, options);
-  }
-  return newOptions as O & $RefParserOptions<S>;
-};
+export function getNewOptions<S extends object = JSONSchema>(options?: ParserOptions<S>): Options<S> {
+  const defaults = getJsonSchemaRefParserDefaultOptions<S>();
+  merge(defaults, options);
+  return defaults;
+}
 
 export type Options<S extends object = JSONSchema> = $RefParserOptions<S>;
 export type ParserOptions<S extends object = JSONSchema> = DeepPartial<$RefParserOptions<S>>;
@@ -328,8 +323,8 @@ export type ParserOptions<S extends object = JSONSchema> = DeepPartial<$RefParse
  * @param source - The options that are being merged
  * @returns
  */
-function merge(target: any, source: any) {
-  if (isMergeable(source)) {
+function merge(target: object, source: unknown) {
+  if (isMergeable(target) && isMergeable(source)) {
     // prevent prototype pollution
     const keys = Object.keys(source).filter((key) => !["__proto__", "constructor", "prototype"].includes(key));
     for (let i = 0; i < keys.length; i++) {
@@ -339,7 +334,7 @@ function merge(target: any, source: any) {
 
       if (isMergeable(sourceSetting)) {
         // It's a nested object, so merge it recursively
-        target[key] = merge(targetSetting || {}, sourceSetting);
+        target[key] = merge(isMergeable(targetSetting) ? targetSetting : {}, sourceSetting);
       } else if (sourceSetting !== undefined) {
         // It's a scalar value, function, or array. No merging necessary. Just overwrite the target value.
         target[key] = sourceSetting;
@@ -355,11 +350,12 @@ function merge(target: any, source: any) {
  * @param val
  * @returns
  */
-function isMergeable(val: any) {
+function isMergeable(val: unknown): val is Record<string, unknown> {
   return (
-    val &&
+    val !== null &&
     typeof val === "object" &&
     !Array.isArray(val) &&
+    !ArrayBuffer.isView(val) &&
     !(val instanceof RegExp) &&
     !(val instanceof Date) &&
     !(typeof Headers !== "undefined" && val instanceof Headers)

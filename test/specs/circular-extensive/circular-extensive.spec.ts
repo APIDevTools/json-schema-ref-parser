@@ -1,13 +1,26 @@
-import { describe, it, expect } from "vitest";
+import { assert, describe, it, expect } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
+
+interface CustomerSchema {
+  components: {
+    schemas: {
+      ArrayOfMappedData: { type: "array"; items: { properties: Record<string, { type: string }> } };
+      Customer: {
+        properties: {
+          customerNode: { type: "array"; items: { properties: Record<string, object> } | { $ref: string } };
+        };
+      };
+    };
+  };
+}
 
 describe("Schema with an extensive amount of circular $refs", () => {
   it("should dereference successfully", async () => {
     const circularRefs = new Set<string>();
 
-    const parser = new $RefParser<Record<string, any>>();
+    const parser = new $RefParser<CustomerSchema>();
     const schema = await parser.dereference(path.rel("test/specs/circular-extensive/schema.json"), {
       dereference: {
         onCircular: (ref: string) => circularRefs.add(ref),
@@ -50,7 +63,7 @@ describe("Schema with an extensive amount of circular $refs", () => {
   it("should dereference successfully with `dereference.circular` is `ignore`", async () => {
     const circularRefs = new Set<string>();
 
-    const parser = new $RefParser<Record<string, any>>();
+    const parser = new $RefParser<CustomerSchema>();
     const schema = await parser.dereference(path.rel("test/specs/circular-extensive/schema.json"), {
       dereference: {
         onCircular: (ref: string) => circularRefs.add(ref),
@@ -96,7 +109,7 @@ describe("Schema with an extensive amount of circular $refs", () => {
 
       helper.shouldNotGetCalled();
     } catch (err) {
-      expect(err).to.be.an.instanceOf(ReferenceError);
+      assert.instanceOf(err, ReferenceError);
       expect(err.message).to.contain("Circular $ref pointer found at ");
       expect(err.message).to.contain(
         "specs/circular-extensive/schema.json#/components/schemas/AssignmentExternalReference/properties/assignment/oneOf/0",

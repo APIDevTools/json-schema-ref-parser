@@ -6,11 +6,14 @@ import { inMemory, root } from "./documents.js";
 // https://github.com/stoplightio/json-schema-ref-parser/tree/2299bcc3437cbcced50d2b0154838e46d6cc8c72/test/specs/custom-bundling-roots
 // https://github.com/stoplightio/json-schema-ref-parser/tree/2299bcc3437cbcced50d2b0154838e46d6cc8c72/test/specs/custom-bundling-roots-legacy-stoplight
 // Our bundler chooses its own locations. Check the targets after moving the bundle offline.
-async function roundTrip(schema: object, documents: Record<string, object>) {
+async function roundTrip<Restored extends object, Bundled extends object = object>(
+  schema: object,
+  documents: Record<string, object>,
+) {
   const { reads, resolve } = inMemory(documents);
-  const bundled = await $RefParser.bundle(root, schema, { resolve });
+  const bundled = await $RefParser.bundle<Bundled>(root, schema, { resolve });
   expect(reads.sort()).toEqual(Object.keys(documents).sort());
-  const restored: any = await $RefParser.dereference(
+  const restored = await $RefParser.dereference<Restored>(
     "https://offline.example/bundle.json",
     JSON.parse(JSON.stringify(bundled)),
     {
@@ -28,7 +31,16 @@ describe("bundling shared targets across documents", () => {
       definitions: { Unit: { type } },
       properties: { unit: { $ref: "#/definitions/Unit" } },
     });
-    const { restored } = await roundTrip(
+    interface Unit {
+      type: string;
+    }
+    const { restored } = await roundTrip<{
+      definitions: { Unit: Unit };
+      current: { properties: { unit: Unit } };
+      preview: { properties: { unit: Unit } };
+      currentUnit: Unit;
+      previewUnit: Unit;
+    }>(
       {
         definitions: { Unit: { type: "boolean" } },
         previewUnit: { $ref: preview + "#/definitions/Unit" },
@@ -46,7 +58,8 @@ describe("bundling shared targets across documents", () => {
   });
 
   it("remaps duplicate scalar fragments even when no reference imports the whole document", async () => {
-    const { bundled, restored } = await roundTrip(
+    type Limits<T> = Record<"minLength" | "maxLength" | "minItems", T>;
+    const { bundled, restored } = await roundTrip<Limits<number>, Limits<number | { $ref: string }>>(
       {
         minLength: { $ref: "limits.json#/start" },
         maxLength: { $ref: "limits.json#/stop" },
@@ -63,7 +76,15 @@ describe("bundling shared targets across documents", () => {
   it("keeps overrides on a whole document and one of its fragments local to their uses", async () => {
     const url = "https://shapes.example";
     const segment = url + "#/properties/length";
-    const { restored } = await roundTrip(
+    interface Dimension {
+      type: string;
+      description: string;
+    }
+    interface Segment {
+      description: string;
+      properties: { length: Dimension };
+    }
+    const { restored } = await roundTrip<{ metric: Segment; original: Segment; width: Dimension; length: Dimension }>(
       {
         metric: { $ref: url, description: "metres" },
         width: { $ref: segment, description: "width" },
@@ -85,7 +106,18 @@ describe("bundling shared targets across documents", () => {
   });
 
   it("keeps OpenAPI parameters, responses and schemas distinct when their filenames collide", async () => {
-    const { restored } = await roundTrip(
+    interface PartResponse {
+      description: string;
+      content: Record<"application/json" | "text/plain", { schema: { type: string } }>;
+    }
+    interface GetPart {
+      parameters: { name: string; schema: { type: string } }[];
+      responses: Record<200 | 201, PartResponse>;
+    }
+    const { restored } = await roundTrip<{
+      paths: { "/parts/{id}": { get: GetPart } };
+      components: { schemas: { part: { type: string } } };
+    }>(
       {
         openapi: "3.1.0",
         paths: {

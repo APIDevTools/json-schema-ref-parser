@@ -2,7 +2,7 @@
 import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
 import { gzipSync } from "node:zlib";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import $RefParser from "../../lib/index.js";
 
 const lookupMock = vi.hoisted(() => vi.fn());
@@ -292,8 +292,8 @@ describe.skipIf(isBrowser)("HTTP request security", () => {
     await vi.advanceTimersByTimeAsync(26);
     const error = await rejection;
 
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain("Error downloading https://trusted.example/stalled.json");
+    assert.instanceOf(error, Error);
+    expect(error.message).toContain("Error downloading https://trusted.example/stalled.json");
     expect(requestOptions(0).signal?.aborted).toBe(true);
     expect(res.destroyed).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
@@ -312,10 +312,8 @@ describe.skipIf(isBrowser)("HTTP request security", () => {
 
   it("keeps the timeout active while consuming the response body", async () => {
     vi.useFakeTimers();
-    let requestSignal: AbortSignal | null = null;
-
-    vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
-      requestSignal = init?.signal ?? null;
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      const requestSignal = init?.signal;
 
       return Promise.resolve(
         new Response(
@@ -338,9 +336,9 @@ describe.skipIf(isBrowser)("HTTP request security", () => {
     await vi.advanceTimersByTimeAsync(26);
     const error = await rejection;
 
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain("Error downloading https://example.com/stalled.json");
-    expect(requestSignal?.aborted).toBe(true);
+    assert.instanceOf(error, Error);
+    expect(error.message).toContain("Error downloading https://example.com/stalled.json");
+    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
   });
 

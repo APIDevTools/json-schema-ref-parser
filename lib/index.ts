@@ -1,7 +1,13 @@
 import $Refs from "./refs.js";
 import _parse from "./parse.js";
-import normalizeArgs from "./normalize-args.js";
-import type { NormalizedArguments } from "./normalize-args.js";
+import normalizeArgs, {
+  getCallback,
+  type NormalizedArguments,
+  type OperationArguments,
+  type InputArguments,
+  type CallbackArguments,
+  type ContinueOnErrorArguments,
+} from "./normalize-args.js";
 import resolveExternal from "./resolve-external.js";
 import _bundle from "./bundle.js";
 import _dereference from "./dereference.js";
@@ -19,7 +25,8 @@ import {
   isHandledError,
   JSONParserErrorGroup,
 } from "./util/errors.js";
-import maybe from "./util/maybe.js";
+import { schemaObject } from "./util/object.js";
+import maybe, { type Callback } from "./util/maybe.js";
 import { getSchemaIdMode, registerSchemaResources, usesDynamicIdScope } from "./util/schema-resources.js";
 import type { ExcludedPathMatcher, ParserOptions } from "./options.js";
 import { getJsonSchemaRefParserDefaultOptions } from "./options.js";
@@ -27,7 +34,10 @@ import type {
   $RefsCallback,
   JSONSchema,
   SchemaCallback,
+  ResolvedSchema,
+  ResolvedSchemaCallback,
   FileInfo,
+  ResolvedFileInfo,
   Plugin,
   ResolverOptions,
   HTTPResolverOptions,
@@ -35,6 +45,10 @@ import type {
 import { isUnsafeUrl } from "./util/url.js";
 
 export type RefParserSchema = string | JSONSchema | boolean;
+
+// A root pointer may replace an object with a scalar. In that case options
+// still describe the document being read, not the referenced scalar.
+type ResultOptions<T> = ParserOptions<T extends object ? T : JSONSchema>;
 
 /**
  * This class parses a JSON schema, builds a map of its JSON references and their resolved values,
@@ -49,7 +63,7 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
    * @type {object}
    * @readonly
    */
-  public schema: S | boolean | null = null;
+  public schema: ResolvedSchema<S> = null;
 
   /**
    * The resolved JSON references
@@ -70,22 +84,20 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
    * @param [callback] - An error-first callback. The second parameter is the parsed JSON schema object.
    * @returns - The returned promise resolves with the parsed JSON schema object.
    */
-  public parse(schema: boolean, options?: O): Promise<boolean>;
-  public parse(path: string, schema: boolean, options: O): Promise<boolean>;
-  public parse(schema: S | string | unknown): Promise<S>;
-  public parse(schema: S | string | unknown, callback: SchemaCallback<S>): Promise<void>;
-  public parse(schema: S | string | unknown, options: O): Promise<S>;
-  public parse(schema: S | string | unknown, options: O, callback: SchemaCallback<S>): Promise<void>;
-  public parse(path: string, schema: S | string | unknown, options: O): Promise<S>;
-  public parse(path: string, schema: S | string | unknown, options: O, callback: SchemaCallback<S>): Promise<void>;
-  async parse() {
-    let args: NormalizedArguments<S, O>;
+  public parse(...args: InputArguments<O, boolean>): Promise<boolean>;
+  public parse(...args: CallbackArguments<O, SchemaCallback<S>>): Promise<void>;
+  public parse(...args: ContinueOnErrorArguments<O>): Promise<S | boolean | null>;
+  public parse(schema: unknown, options?: O): Promise<S>;
+  public parse(path: string, schema: unknown, options: O): Promise<S>;
+  public parse(...args: OperationArguments<O, SchemaCallback<S>>): Promise<S | boolean | null | void>;
+  async parse(...input: OperationArguments<O, SchemaCallback<S>>): Promise<S | boolean | null | void> {
+    let args: NormalizedArguments<S>;
     try {
-      args = normalizeArgs<S, O>(arguments);
+      args = normalizeArgs<S, O, S | boolean | null, unknown>(input);
     } catch (err) {
-      return rejectNormalizationError<S | boolean>(arguments, err);
+      return rejectNormalizationError<S | boolean | null, O>(input, err);
     }
-    let promise;
+    let promise: Promise<unknown>;
 
     const hasSchema = args.schema !== undefined && args.schema !== null;
     if (!args.path && !hasSchema) {
@@ -121,23 +133,22 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
         $ref.pathType = pathType;
         $ref.dynamicIdScope = usesDynamicIdScope($ref.value);
         $ref.legacyIdScope = getSchemaIdMode($ref.value);
-        registerSchemaResources(this.$refs, $ref.path!, $ref.value, $ref.pathType, $ref.dynamicIdScope);
+        registerSchemaResources(this.$refs, $ref.path, $ref.value, $ref.pathType, $ref.dynamicIdScope);
         promise = Promise.resolve(args.schema);
       } else {
         // Parse the schema file/url
-        promise = _parse<S, typeof args.options>(args.path, this.$refs, args.options);
+        promise = _parse<S>(args.path, this.$refs, args.options);
       }
 
       const result = await promise;
 
       if (typeof result === "boolean" || (result !== null && typeof result === "object" && !isBuffer(result))) {
-        this.schema = result;
-        return maybe(args.callback, Promise.resolve(this.schema!));
+        this.schema = typeof result === "boolean" ? result : schemaObject<S>(result);
+        return maybe(args.callback, Promise.resolve(this.schema));
       } else if (args.options.continueOnError) {
-        this.schema = null; // it's already set to null at line 79, but let's set it again for the sake of readability
-        return maybe(args.callback, Promise.resolve(this.schema!));
+        return maybe(args.callback, Promise.resolve(null));
       } else {
-        throw new SyntaxError(`"${this.$refs._root$Ref.path || result}" is not a valid JSON Schema`);
+        throw new SyntaxError(`"${this.$refs._getRoot().path || result}" is not a valid JSON Schema`);
       }
     } catch (err) {
       if (!args.options.continueOnError || !isHandledError(err)) {
@@ -152,45 +163,26 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
     }
   }
 
-  public static parse<O extends ParserOptions<JSONSchema> = ParserOptions<JSONSchema>>(
-    schema: boolean,
-    options?: O,
-  ): Promise<boolean>;
-  public static parse<O extends ParserOptions<JSONSchema> = ParserOptions<JSONSchema>>(
-    path: string,
-    schema: boolean,
-    options: O,
-  ): Promise<boolean>;
-  public static parse<S extends object = JSONSchema>(schema: S | string | unknown): Promise<S>;
-  public static parse<S extends object = JSONSchema>(
-    schema: S | string | unknown,
-    callback: SchemaCallback<S>,
+  public static parse<O extends ParserOptions = ParserOptions>(...args: InputArguments<O, boolean>): Promise<boolean>;
+  public static parse<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
+    ...args: CallbackArguments<O, SchemaCallback<S>, S | string>
   ): Promise<void>;
   public static parse<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    schema: S | string | unknown,
-    options: O,
+    ...args: ContinueOnErrorArguments<O>
+  ): Promise<S | boolean | null>;
+  public static parse<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
+    ...args: InputArguments<O, S | string>
   ): Promise<S>;
   public static parse<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    schema: S | string | unknown,
-    options: O,
-    callback: SchemaCallback<S>,
+    ...args: CallbackArguments<O, SchemaCallback<S>>
   ): Promise<void>;
   public static parse<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    path: string,
-    schema: S | string | unknown,
-    options: O,
+    ...args: InputArguments<O>
   ): Promise<S>;
-  public static parse<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    path: string,
-    schema: S | string | unknown,
-    options: O,
-    callback: SchemaCallback<S>,
-  ): Promise<void>;
-  public static parse<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>():
-    | Promise<S>
-    | Promise<void> {
-    const parser = new $RefParser<S, O>();
-    return parser.parse.apply(parser, arguments as any);
+  static parse<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
+    ...args: OperationArguments<O, SchemaCallback<S>>
+  ): Promise<S | boolean | null | void> {
+    return new $RefParser<S, O>().parse(...args);
   }
 
   /**
@@ -204,23 +196,21 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
    * @param options (optional)
    * @param callback (optional) A callback that will receive a `$Refs` object
    */
-  public resolve(schema: S | string | unknown): Promise<$Refs<S, O>>;
-  public resolve(schema: S | string | unknown, callback: $RefsCallback<S, O>): Promise<void>;
-  public resolve(schema: S | string | unknown, options: O): Promise<$Refs<S, O>>;
-  public resolve(schema: S | string | unknown, options: O, callback: $RefsCallback<S, O>): Promise<void>;
-  public resolve(path: string, schema: S | string | unknown, options: O): Promise<$Refs<S, O>>;
-  public resolve(path: string, schema: S | string | unknown, options: O, callback: $RefsCallback<S, O>): Promise<void>;
-  async resolve() {
-    let args: NormalizedArguments<S, O>;
+  public resolve(...args: CallbackArguments<O, $RefsCallback<S, O>>): Promise<void>;
+  public resolve(schema: unknown, options?: O): Promise<$Refs<S, O>>;
+  public resolve(path: string, schema: unknown, options: O): Promise<$Refs<S, O>>;
+  public resolve(...args: OperationArguments<O, $RefsCallback<S, O>>): Promise<$Refs<S, O> | void>;
+  async resolve(...input: OperationArguments<O, $RefsCallback<S, O>>): Promise<$Refs<S, O> | void> {
+    let args: NormalizedArguments<S, $Refs<S, O>>;
     try {
-      args = normalizeArgs<S, O>(arguments, false);
+      args = normalizeArgs<S, O, $Refs<S, O>, unknown>(input, false);
     } catch (err) {
-      return rejectNormalizationError<$Refs<S, O>>(arguments, err);
+      return rejectNormalizationError<$Refs<S, O>, O>(input, err);
     }
 
     try {
-      await this.parse(args.path, args.schema, args.options);
-      await resolveExternal(this, args.options);
+      await loadSchema<S>(this, "parse", args);
+      await resolveExternal<S>(this, args.options);
       finalize(this);
       return maybe(args.callback, Promise.resolve(this.$refs));
     } catch (err) {
@@ -240,37 +230,15 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
    * @param callback (optional) A callback that will receive a `$Refs` object
    */
   public static resolve<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    schema: S | string | unknown,
-  ): Promise<$Refs<S, O>>;
-  public static resolve<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    schema: S | string | unknown,
-    callback: $RefsCallback<S, O>,
+    ...args: CallbackArguments<O, $RefsCallback<S, O>>
   ): Promise<void>;
   public static resolve<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    schema: S | string | unknown,
-    options: O,
+    ...args: InputArguments<O>
   ): Promise<$Refs<S, O>>;
-  public static resolve<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    schema: S | string | unknown,
-    options: O,
-    callback: $RefsCallback<S, O>,
-  ): Promise<void>;
-  public static resolve<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    path: string,
-    schema: S | string | unknown,
-    options: O,
-  ): Promise<$Refs<S, O>>;
-  public static resolve<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    path: string,
-    schema: S | string | unknown,
-    options: O,
-    callback: $RefsCallback<S, O>,
-  ): Promise<void>;
-  static resolve<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>():
-    | Promise<S>
-    | Promise<void> {
-    const instance = new $RefParser<S, O>();
-    return instance.resolve.apply(instance, arguments as any);
+  static resolve<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
+    ...args: OperationArguments<O, $RefsCallback<S, O>>
+  ): Promise<$Refs<S, O> | void> {
+    return new $RefParser<S, O>().resolve(...args);
   }
 
   /**
@@ -284,46 +252,20 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
    * @param options (optional)
    * @param callback (optional) A callback that will receive the bundled schema object
    */
-  public static bundle<O extends ParserOptions<JSONSchema> = ParserOptions<JSONSchema>>(
-    schema: boolean,
-    options?: O,
-  ): Promise<boolean>;
-  public static bundle<O extends ParserOptions<JSONSchema> = ParserOptions<JSONSchema>>(
-    path: string,
-    schema: boolean,
-    options: O,
-  ): Promise<boolean>;
-  public static bundle<S extends object = JSONSchema>(schema: S | string | unknown): Promise<S>;
-  public static bundle<S extends object = JSONSchema>(
-    schema: S | string | unknown,
-    callback: SchemaCallback<S>,
+  public static bundle<O extends ParserOptions = ParserOptions>(...args: InputArguments<O, boolean>): Promise<boolean>;
+  public static bundle<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
+    ...args: CallbackArguments<O, ResolvedSchemaCallback<S>>
   ): Promise<void>;
-  public static bundle<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    schema: S | string | unknown,
-    options: O,
-  ): Promise<S>;
-  public static bundle<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    schema: S | string | unknown,
-    options: O,
-    callback: SchemaCallback<S>,
-  ): Promise<void>;
-  public static bundle<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    path: string,
-    schema: S | string | unknown,
-    options: O,
-  ): Promise<S>;
-  public static bundle<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    path: string,
-    schema: S | string | unknown,
-    options: O,
-    callback: SchemaCallback<S>,
-  ): Promise<void>;
-  static bundle<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>():
-    | Promise<S>
-    | Promise<boolean>
-    | Promise<void> {
-    const instance = new $RefParser<S, O>();
-    return instance.bundle.apply(instance, arguments as any);
+  public static bundle<O extends ParserOptions = ParserOptions>(
+    ...args: InputArguments<O, { $ref: string; [key: string]: unknown }>
+  ): Promise<ResolvedSchema<JSONSchema>>;
+  public static bundle<Result = JSONSchema, O extends ResultOptions<Result> = ResultOptions<Result>>(
+    ...args: InputArguments<O>
+  ): Promise<Result>;
+  static bundle<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
+    ...args: OperationArguments<O, ResolvedSchemaCallback<S>>
+  ): Promise<ResolvedSchema<S> | void> {
+    return new $RefParser<S, O>().bundle(...args);
   }
 
   /**
@@ -337,28 +279,24 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
    * @param options (optional)
    * @param callback (optional) A callback that will receive the bundled schema object
    */
-  public bundle(schema: boolean, options?: O): Promise<boolean>;
-  public bundle(path: string, schema: boolean, options: O): Promise<boolean>;
-  public bundle(schema: S | string | unknown): Promise<S>;
-  public bundle(schema: S | string | unknown, callback: SchemaCallback<S>): Promise<void>;
-  public bundle(schema: S | string | unknown, options: O): Promise<S>;
-  public bundle(schema: S | string | unknown, options: O, callback: SchemaCallback<S>): Promise<void>;
-  public bundle(path: string, schema: S | string | unknown, options: O): Promise<S>;
-  public bundle(path: string, schema: S | string | unknown, options: O, callback: SchemaCallback<S>): Promise<void>;
-  async bundle(): Promise<S | boolean | void> {
-    let args: NormalizedArguments<S, O>;
+  public bundle(...args: InputArguments<O, boolean>): Promise<boolean>;
+  public bundle(...args: CallbackArguments<O, ResolvedSchemaCallback<S>>): Promise<void>;
+  public bundle<Result extends ResolvedSchema<S> = S>(...args: InputArguments<O>): Promise<NoInfer<Result>>;
+  public bundle(...args: OperationArguments<O, ResolvedSchemaCallback<S>>): Promise<ResolvedSchema<S> | void>;
+  async bundle(...input: OperationArguments<O, ResolvedSchemaCallback<S>>): Promise<ResolvedSchema<S> | void> {
+    let args: NormalizedArguments<S, ResolvedSchema<S>>;
     try {
-      args = normalizeArgs<S, O>(arguments, false);
+      args = normalizeArgs<S, O, ResolvedSchema<S>, unknown>(input, false);
     } catch (err) {
-      return rejectNormalizationError<S | boolean>(arguments, err);
+      return rejectNormalizationError<ResolvedSchema<S>, O>(input, err);
     }
     try {
-      await this.resolve(args.path, args.schema, args.options);
-      _bundle<S, O>(this, args.options);
+      await loadSchema<S>(this, "resolve", args);
+      _bundle<S>(this, args.options);
       finalize(this);
-      return maybe(args.callback, Promise.resolve(this.schema!)) as Promise<S | boolean | void>;
+      return maybe(args.callback, Promise.resolve(this.schema));
     } catch (err) {
-      return maybe(args.callback, Promise.reject(err)) as Promise<S | boolean | void>;
+      return maybe(args.callback, Promise.reject(err));
     }
   }
 
@@ -373,46 +311,22 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
    * @param options (optional)
    * @param callback (optional) A callback that will receive the dereferenced schema object
    */
-  public static dereference<O extends ParserOptions<JSONSchema> = ParserOptions<JSONSchema>>(
-    schema: boolean,
-    options?: O,
+  public static dereference<O extends ParserOptions = ParserOptions>(
+    ...args: InputArguments<O, boolean>
   ): Promise<boolean>;
-  public static dereference<O extends ParserOptions<JSONSchema> = ParserOptions<JSONSchema>>(
-    path: string,
-    schema: boolean,
-    options: O,
-  ): Promise<boolean>;
-  public static dereference<S extends object = JSONSchema>(schema: S | string | unknown): Promise<S>;
-  public static dereference<S extends object = JSONSchema>(
-    schema: S | string | unknown,
-    callback: SchemaCallback<S>,
+  public static dereference<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
+    ...args: CallbackArguments<O, ResolvedSchemaCallback<S>>
   ): Promise<void>;
-  public static dereference<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    schema: S | string | unknown,
-    options: O,
-  ): Promise<S>;
-  public static dereference<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    schema: S | string | unknown,
-    options: O,
-    callback: SchemaCallback<S>,
-  ): Promise<void>;
-  public static dereference<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    path: string,
-    schema: S | string | unknown,
-    options: O,
-  ): Promise<S>;
-  public static dereference<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-    path: string,
-    schema: S | string | unknown,
-    options: O,
-    callback: SchemaCallback<S>,
-  ): Promise<void>;
-  static dereference<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>():
-    | Promise<S>
-    | Promise<boolean>
-    | Promise<void> {
-    const instance = new $RefParser<S, O>();
-    return instance.dereference.apply(instance, arguments as any);
+  public static dereference<O extends ParserOptions = ParserOptions>(
+    ...args: InputArguments<O, { $ref: string; [key: string]: unknown }>
+  ): Promise<ResolvedSchema<JSONSchema>>;
+  public static dereference<Result = JSONSchema, O extends ResultOptions<Result> = ResultOptions<Result>>(
+    ...args: InputArguments<O>
+  ): Promise<Result>;
+  static dereference<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
+    ...args: OperationArguments<O, ResolvedSchemaCallback<S>>
+  ): Promise<ResolvedSchema<S> | void> {
+    return new $RefParser<S, O>().dereference(...args);
   }
 
   /**
@@ -427,46 +341,46 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
    * @param options (optional)
    * @param callback (optional) A callback that will receive the dereferenced schema object
    */
-  public dereference(schema: boolean, options?: O): Promise<boolean>;
-  public dereference(path: string, schema: boolean, options: O): Promise<boolean>;
-  public dereference(
-    path: string,
-    schema: S | string | unknown,
-    options: O,
-    callback: SchemaCallback<S>,
-  ): Promise<void>;
-  public dereference(schema: S | string | unknown, options: O, callback: SchemaCallback<S>): Promise<void>;
-  public dereference(schema: S | string | unknown, callback: SchemaCallback<S>): Promise<void>;
-  public dereference(path: string, schema: S | string | unknown, options: O): Promise<S>;
-  public dereference(schema: S | string | unknown, options: O): Promise<S>;
-  public dereference(schema: S | string | unknown): Promise<S>;
-  async dereference(): Promise<S | boolean | void> {
-    let args: NormalizedArguments<S, O>;
+  public dereference(...args: InputArguments<O, boolean>): Promise<boolean>;
+  public dereference(...args: CallbackArguments<O, ResolvedSchemaCallback<S>>): Promise<void>;
+  public dereference<Result extends ResolvedSchema<S> = S>(...args: InputArguments<O>): Promise<NoInfer<Result>>;
+  public dereference(...args: OperationArguments<O, ResolvedSchemaCallback<S>>): Promise<ResolvedSchema<S> | void>;
+  async dereference(...input: OperationArguments<O, ResolvedSchemaCallback<S>>): Promise<ResolvedSchema<S> | void> {
+    let args: NormalizedArguments<S, ResolvedSchema<S>>;
     try {
-      args = normalizeArgs<S, O>(arguments, false);
+      args = normalizeArgs<S, O, ResolvedSchema<S>, unknown>(input, false);
     } catch (err) {
-      return rejectNormalizationError<S | boolean>(arguments, err);
+      return rejectNormalizationError<ResolvedSchema<S>, O>(input, err);
     }
 
     try {
-      await this.resolve(args.path, args.schema, args.options);
-      _dereference(this, args.options);
+      await loadSchema<S>(this, "resolve", args);
+      _dereference<S>(this, args.options);
       finalize(this);
-      return maybe(args.callback, Promise.resolve(this.schema!)) as Promise<S | boolean | void>;
+      return maybe(args.callback, Promise.resolve(this.schema));
     } catch (err) {
-      return maybe(args.callback, Promise.reject(err)) as Promise<S | boolean | void>;
+      return maybe(args.callback, Promise.reject(err));
     }
   }
 }
 export default $RefParser;
 
+// Delegate with normalized defaults. Only caller-supplied options have the
+// more specific type O, which may require additional plugin settings.
+function loadSchema<S extends object>(
+  parser: $RefParser<S>,
+  operation: "parse" | "resolve",
+  { path, schema, options }: Pick<NormalizedArguments<S>, "path" | "schema" | "options">,
+) {
+  return parser[operation](path, schema, options);
+}
+
 function isBuffer(value: unknown): value is Buffer {
   return typeof Buffer !== "undefined" && Buffer.isBuffer(value);
 }
 
-function rejectNormalizationError<T>(args: IArguments, err: unknown): Promise<T> | void {
-  const callback = args[args.length - 1];
-  return maybe<T>(typeof callback === "function" ? callback : undefined, Promise.reject(err));
+function rejectNormalizationError<T, O>(args: OperationArguments<O, Callback<T>>, err: unknown): Promise<T> | void {
+  return maybe(getCallback<T, O>(args), Promise.reject(err));
 }
 
 function finalize<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
@@ -498,7 +412,10 @@ export {
   isHandledError,
   JSONParserErrorGroup,
   SchemaCallback,
+  ResolvedSchema,
+  ResolvedSchemaCallback,
   FileInfo,
+  ResolvedFileInfo,
   Plugin,
   ResolverOptions,
   HTTPResolverOptions,

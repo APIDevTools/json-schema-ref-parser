@@ -1,7 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { assert, describe, it, expect } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import path from "../../utils/path.js";
 import Pointer from "../../../lib/pointer.js";
+import { isObject } from "../../../lib/util/reference-location.js";
 import externalSchema from "./schemaB.json";
 
 describe("Issue #338: bundle() should not create refs through refs", () => {
@@ -9,7 +10,7 @@ describe("Issue #338: bundle() should not create refs through refs", () => {
     "optimizes references through property names containing special characters (%s)",
     async (propertyName) => {
       const document = structuredClone(externalSchema);
-      const properties = document.definitions.SupplierPriceElement.properties as Record<string, object>;
+      const properties: Record<string, { $ref: string }> = document.definitions.SupplierPriceElement.properties;
       properties[propertyName] = properties.purchaseRate;
       delete properties.purchaseRate;
 
@@ -19,13 +20,15 @@ describe("Issue #338: bundle() should not create refs through refs", () => {
       );
 
       function checkReferences(value: unknown) {
-        if (!value || typeof value !== "object") return;
+        if (!isObject(value)) {
+          return;
+        }
         if ("$ref" in value && typeof value.$ref === "string") {
           let target: unknown = schema;
           for (const token of Pointer.parse(value.$ref)) {
-            expect(target, value.$ref).toBeTypeOf("object");
-            expect(Object.hasOwn(target as object, token), value.$ref).toBe(true);
-            target = (target as Record<string, unknown>)[token];
+            assert(isObject(target), value.$ref);
+            expect(Object.hasOwn(target, token), value.$ref).toBe(true);
+            target = target[token];
           }
         }
         Object.values(value).forEach(checkReferences);
@@ -42,10 +45,12 @@ describe("Issue #338: bundle() should not create refs through refs", () => {
 
     // Collect all $ref values in the bundled schema
     const refs: string[] = [];
-    function collectRefs(obj: any, path: string) {
-      if (!obj || typeof obj !== "object") return;
+    function collectRefs(obj: unknown, path: string) {
+      if (!isObject(obj)) {
+        return;
+      }
       if (Array.isArray(obj)) {
-        obj.forEach((item, i) => collectRefs(item, `${path}/${i}`));
+        obj.forEach((item: unknown, i) => collectRefs(item, `${path}/${i}`));
         return;
       }
       for (const [key, val] of Object.entries(obj)) {
@@ -61,15 +66,17 @@ describe("Issue #338: bundle() should not create refs through refs", () => {
     // For each $ref, verify the path can be resolved by walking the literal
     // object structure (without following $ref indirection)
     for (const ref of refs) {
-      if (!ref.startsWith("#/")) continue;
+      if (!ref.startsWith("#/")) {
+        continue;
+      }
 
       const segments = ref.slice(2).split("/");
-      let current: any = schema;
+      let current: unknown = schema;
       let valid = true;
       let failedAt = "";
 
       for (const seg of segments) {
-        if (current === null || current === undefined || typeof current !== "object") {
+        if (!isObject(current)) {
           valid = false;
           failedAt = seg;
           break;

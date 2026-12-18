@@ -14,7 +14,7 @@ import {
 import { expect } from "vitest";
 
 describe("json-schema-ref-parser package exports", () => {
-  function is$RefParser(parser: any) {
+  function is$RefParser(parser: typeof defaultExport) {
     expect(parser).to.be.a("function").with.property("name", "$RefParser");
     expect(parser.parse).to.be.a("function").with.property("name", "parse");
     expect(parser.prototype.parse).to.be.a("function").with.property("name", "parse");
