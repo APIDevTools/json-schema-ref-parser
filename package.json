@@ -14,7 +14,7 @@
     "format": "oxfmt \"**/*.{js,jsx,ts,tsx,har,json,css,md}\"",
     "test": "vitest --coverage",
     "test:specific": "vitest invalid",
-    "test:node": "pnpm test",
+    "test:node": "vitest --coverage",
     "test:browser": "node ./test/fixtures/run-browser-tests.mjs",
     "test:update": "vitest -u",
     "test:watch": "vitest -w"

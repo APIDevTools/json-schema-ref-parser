@@ -2,15 +2,9 @@
 import { createServer, type RequestListener, type Server } from "node:http";
 import type { Socket } from "node:net";
 import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync, zstdCompressSync } from "node:zlib";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type * as url from "../../lib/util/url.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as urlUtils from "../../lib/util/url.js";
 import $RefParser from "../../lib/index.js";
-
-vi.mock("../../lib/util/url.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof url>()),
-  // Approve the local fixture while exercising the actual pinned HTTP transport.
-  resolveUrlSafety: async () => ({ unsafe: false, addresses: [{ address: "127.0.0.1", family: 4 }] }),
-}));
 
 const isBrowser = typeof window !== "undefined";
 const servers = new Set<Server>();
@@ -38,7 +32,16 @@ async function serve(handler: RequestListener): Promise<string> {
 }
 
 describe.skipIf(isBrowser)("HTTP transport", () => {
+  beforeEach(() => {
+    // Approve the local fixture only for these tests, even when the resolver module is shared.
+    vi.spyOn(urlUtils, "resolveUrlSafety").mockResolvedValue({
+      unsafe: false,
+      addresses: [{ address: "127.0.0.1", family: 4 }],
+    });
+  });
+
   afterEach(async () => {
+    vi.restoreAllMocks();
     // Upgraded connections are not included in server.closeAllConnections().
     for (const socket of sockets) {
       socket.destroy();

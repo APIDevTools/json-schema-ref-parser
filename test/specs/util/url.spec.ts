@@ -92,6 +92,8 @@ if (!process.env.BROWSER) {
       "http://0.0.0.0:9099/schema.json",
       "http://0.1.2.3/schema.json",
       "http://10.0.0.1/schema.json",
+      "http://100.64.0.0/schema.json",
+      "http://100.127.255.255/schema.json",
       "http://172.16.0.1/schema.json",
       "http://192.168.1.1/schema.json",
       "http://169.254.169.254/latest/meta-data/",
@@ -111,6 +113,8 @@ if (!process.env.BROWSER) {
       "https://example.com/schema.json",
       "https://api.example.com/schema.json",
       "https://8.8.8.8/schema.json",
+      "https://100.63.255.255/schema.json",
+      "https://100.128.0.0/schema.json",
       "https://[2001:4860:4860::8888]/schema.json",
     ];
 

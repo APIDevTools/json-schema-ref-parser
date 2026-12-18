@@ -1,21 +1,24 @@
-import { assert, describe, it } from "vitest";
-import { expect } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import path from "../../utils/path";
-import helper from "../../utils/helper";
 import { TimeoutError } from "../../../lib/util/errors";
 
 describe("Timeouts", () => {
   it("should throw error when timeout is reached", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     try {
-      const parser = new $RefParser();
-      await parser.dereference(path.rel("test/specs/timeout/timeout.yaml"), {
-        timeoutMs: 0.01,
+      const result = $RefParser.dereference(path.rel("test/specs/timeout/timeout.yaml"), {
+        timeoutMs: 10,
+        dereference: {
+          onDereference() {
+            vi.advanceTimersByTime(11);
+          },
+        },
       });
-      helper.shouldNotGetCalled();
-    } catch (err) {
-      assert.instanceOf(err, TimeoutError);
-      expect(err.message).to.contain("Dereferencing timeout reached");
+      await expect(result).rejects.toBeInstanceOf(TimeoutError);
+      await expect(result).rejects.toThrow("Dereferencing timeout reached: 10ms");
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

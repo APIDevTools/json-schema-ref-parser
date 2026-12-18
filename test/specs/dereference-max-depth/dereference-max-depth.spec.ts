@@ -85,14 +85,16 @@ describe("Dereference max depth", () => {
 });
 
 function createReferenceChain(length: number) {
+  // Visit entry first to exercise the entire chain. Then replace definitions
+  // from the tail so dereferencing doesn't walk every remaining suffix again.
   const definitions: Record<string, { $ref: string } | { type: string }> = {};
-  for (let index = 0; index < length; index++) {
+  for (let index = length - 1; index >= 0; index--) {
     definitions[`node${index}`] =
       index === length - 1 ? { type: "string" } : { $ref: `#/definitions/node${index + 1}` };
   }
 
   return {
-    definitions,
     entry: { $ref: "#/definitions/node0" },
+    definitions,
   };
 }

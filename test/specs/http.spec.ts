@@ -5,6 +5,10 @@ import $RefParser from "../../lib/index.js";
 const isWindows = /^win/.test(globalThis.process ? globalThis.process.platform : "");
 const isBrowser = typeof window !== "undefined";
 describe("HTTP options", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   describe.skip("http.headers", () => {
     it("should override default HTTP headers", async () => {
       if (isWindows || isBrowser) {
@@ -128,10 +132,6 @@ describe("HTTP options", () => {
   });
 
   describe.skipIf(isBrowser)("http.safeUrlResolver redirects", () => {
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it("should allow unsafe redirect targets when safeUrlResolver is false", async () => {
       const fetchMock = vi
         .spyOn(globalThis, "fetch")
@@ -160,55 +160,26 @@ describe("HTTP options", () => {
     });
   });
 
-  if (!isWindows) {
-    describe("http.withCredentials", () => {
-      it('should work by default with CORS "Access-Control-Allow-Origin: *"', async () => {
-        const parser = new $RefParser();
+  describe("http.withCredentials", () => {
+    it.each([
+      ["by default", {}, "same-origin"],
+      ["when disabled", { withCredentials: false }, "same-origin"],
+      ["when enabled", { withCredentials: true }, "include"],
+    ] as const)("sets fetch credentials %s", async (_case, options, credentials) => {
+      const fetchMock = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(Response.json({ type: "string" }, { headers: { "Access-Control-Allow-Origin": "*" } }));
 
-        // Swagger.io has CORS enabled, with "Access-Control-Allow-Origin" set to a wildcard ("*").
-        // This should work by-default.
-        const schema = await parser.parse("https://petstore.swagger.io/v2/swagger.json");
-
-        expect(schema).to.be.an("object");
-        expect(parser.schema).to.equal(schema);
+      const parser = new $RefParser();
+      const schema = await parser.parse("https://example.com/schema.json", {
+        // Use fetch in Node too, instead of the DNS-pinned HTTP transport.
+        resolve: { http: { safeUrlResolver: false, ...options } },
       });
 
-      it("should download successfully with http.withCredentials = false (default)", async () => {
-        const parser = new $RefParser();
-
-        // Swagger.io has CORS enabled, with "Access-Control-Allow-Origin" set to a wildcard ("*").
-        // So, withCredentials MUST be false (this is the default, but we're testing it explicitly here)
-
-        const schema = await parser.parse("https://petstore.swagger.io/v2/swagger.json", {
-          resolve: { http: { withCredentials: false } },
-        });
-
-        expect(schema).to.be.an("object");
-        expect(parser.schema).to.equal(schema);
-      });
-
-      if (isBrowser) {
-        it("should throw error in browser if http.withCredentials = true", async () => {
-          try {
-            const parser = new $RefParser();
-
-            // Swagger.io has CORS enabled, with "Access-Control-Allow-Origin" set to a wildcard ("*").
-            // So, withCredentials MUST be false (this is the default, but we're testing it explicitly here)
-
-            const schema = await parser.parse("https://petstore.swagger.io/v2/swagger.json", {
-              resolve: { http: { withCredentials: true } },
-            });
-
-            // The request succeeded, which means this browser doesn't support CORS.
-            expect(schema).to.be.an("object");
-            expect(parser.schema).to.equal(schema);
-          } catch (err) {
-            // The request failed, which is expected
-            assert.instanceOf(err, Error);
-            expect(err.message).to.contain("Error downloading https://petstore.swagger.io/v2/swagger.json");
-          }
-        });
-      }
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]?.[1]?.credentials).toBe(credentials);
+      expect(schema).toEqual({ type: "string" });
+      expect(parser.schema).toBe(schema);
     });
-  }
+  });
 });
