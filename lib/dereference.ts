@@ -3,7 +3,12 @@ import Pointer from "./pointer.js";
 import * as url from "./util/url.js";
 import { getSchemaBasePath } from "./util/schema-resources.js";
 import type $Refs from "./refs.js";
-import type { DereferenceOptions, ParserOptions } from "./options.js";
+import {
+  defaultDereferenceExcludedPathMatcher,
+  type DeepPartial,
+  type DereferenceOptions,
+  type ParserOptions,
+} from "./options.js";
 import { type $RefParser, type JSONSchema } from "./index.js";
 import { TimeoutError } from "./util/errors.js";
 import {
@@ -14,6 +19,18 @@ import {
 } from "./util/reference-location.js";
 
 export default dereference;
+
+interface Replacement {
+  parent: Record<string, any>;
+  key: string;
+  value: any;
+}
+
+interface Traversal {
+  processedObjects: Map<object, boolean>;
+  cache: Map<string, { circular: boolean; relocated: boolean; value: any }>;
+  pending?: Replacement[];
+}
 
 /**
  * Crawls the JSON schema, finds all JSON references, and dereferences them.
@@ -30,7 +47,17 @@ function dereference<S extends object = JSONSchema, O extends ParserOptions<S> =
   const rootScopeBase = parser.$refs._root$Ref.dynamicIdScope
     ? getSchemaBasePath(parser.$refs._root$Ref.path!, parser.schema, parser.$refs._root$Ref.legacyIdScope)
     : parser.$refs._root$Ref.path!;
-  // console.log('Dereferencing $ref pointers in %s', parser.$refs._root$Ref.path);
+  const derefOptions = options.dereference ?? {};
+  // A clone's exclusions depend on its location. Keep the original graph intact
+  // for pointer lookups until every occurrence has been evaluated.
+  const traversal: Traversal = { processedObjects: new Map(), cache: new Map() };
+  if (
+    derefOptions.cloneReferences &&
+    derefOptions.excludedPathMatcher &&
+    derefOptions.excludedPathMatcher !== defaultDereferenceExcludedPathMatcher
+  ) {
+    traversal.pending = [];
+  }
   const dereferenced = crawl<S, O>(
     parser.schema,
     parser.$refs._root$Ref.path!,
@@ -39,13 +66,20 @@ function dereference<S extends object = JSONSchema, O extends ParserOptions<S> =
     parser.$refs._root$Ref.legacyIdScope,
     "#",
     new Set(),
-    new Map(),
-    new Map(),
+    traversal,
     parser.$refs,
     options,
     start,
     0,
   );
+  if (traversal.pending) {
+    for (const change of traversal.pending) {
+      // Several paths around a cycle can schedule the same original field.
+      if ($Ref.is$Ref(change.parent[change.key])) {
+        replaceReference(change.parent, change.key, change.value, derefOptions);
+      }
+    }
+  }
   parser.$refs.circular = dereferenced.circular;
   parser.schema = dereferenced.value;
 }
@@ -57,8 +91,7 @@ function dereference<S extends object = JSONSchema, O extends ParserOptions<S> =
  * @param path - The full path of `obj`, possibly with a JSON Pointer in the hash
  * @param pathFromRoot - The path of `obj` from the schema root
  * @param parents - An array of the parent objects that have already been dereferenced
- * @param processedObjects - Circular outcomes for objects that have already been processed
- * @param dereferencedCache - An map of all the dereferenced objects
+ * @param traversal - Visited objects and either shared results or pending path-specific replacements
  * @param $refs
  * @param options
  * @param startTime - The time when the dereferencing started
@@ -73,14 +106,14 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
   legacyIdScope: boolean,
   pathFromRoot: string,
   parents: Set<any>,
-  processedObjects: Map<object, boolean>,
-  dereferencedCache: any,
+  traversal: Traversal,
   $refs: $Refs<S, O>,
   options: O,
   startTime: number,
   depth: number,
   location?: ReferenceLocation,
 ) {
+  const { processedObjects, pending } = traversal;
   let dereferenced;
   const result = {
     value: obj,
@@ -121,8 +154,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
           currentLocation.dynamicIdScope,
           pathFromRoot,
           parents,
-          processedObjects,
-          dereferencedCache,
+          traversal,
           $refs,
           options,
           startTime,
@@ -158,8 +190,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
               childLocation.dynamicIdScope,
               keyPathFromRoot,
               parents,
-              processedObjects,
-              dereferencedCache,
+              traversal,
               $refs,
               options,
               startTime,
@@ -169,39 +200,15 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
             circular = dereferenced.circular;
             // Avoid pointless mutations; breaks frozen objects to no profit
             if (obj[key] !== dereferenced.value) {
-              // If we have properties we want to preserve from our dereferenced schema then we need
-              // to copy them over to our new object.
-              const preserved: Map<string, unknown> = new Map();
-              if (derefOptions?.preservedProperties) {
-                if (typeof obj[key] === "object" && !Array.isArray(obj[key])) {
-                  derefOptions?.preservedProperties.forEach((prop) => {
-                    if (prop in obj[key]) {
-                      preserved.set(prop, obj[key][prop]);
-                    }
-                  });
-                }
-              }
-
-              // Clone the dereferenced value if cloneReferences is enabled and this is not a
-              // circular reference. This prevents mutations to one location from affecting others.
               let assignedValue = dereferenced.value;
-              if (derefOptions?.cloneReferences && !circular && assignedValue && typeof assignedValue === "object") {
-                assignedValue = structuredClone(assignedValue);
-              }
-
-              obj[key] = assignedValue;
-
-              // If we have data to preserve and our dereferenced object is still an object then
-              // we need copy back our preserved data into our dereferenced schema.
-              if (derefOptions?.preservedProperties) {
-                if (preserved.size && obj[key] !== null && typeof obj[key] === "object" && !Array.isArray(obj[key])) {
-                  preserved.forEach((value, prop) => {
-                    obj[key][prop] = value;
-                  });
+              if (pending) {
+                pending.push({ parent: obj, key, value: assignedValue });
+              } else {
+                if (derefOptions.cloneReferences && !circular && assignedValue && typeof assignedValue === "object") {
+                  assignedValue = structuredClone(assignedValue);
                 }
+                replaceReference(obj, key, assignedValue, derefOptions);
               }
-
-              derefOptions?.onDereference?.(value.$ref, obj[key], obj, key);
             }
           } else {
             if (!parents.has(value)) {
@@ -213,8 +220,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
                 childLocation.legacyIdScope,
                 keyPathFromRoot,
                 parents,
-                processedObjects,
-                dereferencedCache,
+                traversal,
                 $refs,
                 options,
                 startTime,
@@ -253,8 +259,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
  * @param path - The full path of `$ref`, possibly with a JSON Pointer in the hash
  * @param pathFromRoot - The path of `$ref` from the schema root
  * @param parents - An array of the parent objects that have already been dereferenced
- * @param processedObjects - Circular outcomes for objects that have already been dereferenced
- * @param dereferencedCache - An map of all the dereferenced objects
+ * @param traversal - Visited objects and either shared results or pending path-specific replacements
  * @param $refs
  * @param options
  * @returns
@@ -266,8 +271,7 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
   dynamicIdScope: boolean,
   pathFromRoot: string,
   parents: Set<any>,
-  processedObjects: Map<object, boolean>,
-  dereferencedCache: any,
+  traversal: Traversal,
   $refs: $Refs<S, O>,
   options: O,
   startTime: number,
@@ -279,38 +283,19 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
   const resolutionBase = shouldResolveOnCwd ? url.cwd() : dynamicIdScope ? scopeBase : path;
   const $refPath = url.resolve(resolutionBase, $ref.$ref);
 
-  const cache = dereferencedCache.get($refPath);
+  const cache = traversal.cache.get($refPath);
 
   // Extended references must merge and crawl their own siblings even when the cached target is
   // circular. Returning the cached target directly would silently discard those properties.
   if (cache && !$Ref.isExtended$Ref($ref)) {
     if (!cache.circular) {
       return cache;
-    } else {
-      // If both our cached value and our incoming `$ref` are the same then we can return what we
-      // got out of the cache, otherwise we should re-process this value. We need to do this because
-      // the current dereference caching mechanism doesn't take into account that `$ref` are neither
-      // unique or reference the same file.
-      //
-      // For example if `schema.yaml` references `definitions/child.yaml` and
-      // `definitions/parent.yaml` references `child.yaml` then `$ref: 'child.yaml'` may get cached
-      // for `definitions/child.yaml`, resulting in `schema.yaml` being having an invalid reference
-      // to `child.yaml`.
-      //
-      // This check is not perfect and the design of the dereference caching mechanism needs a total
-      // overhaul.
-      if (typeof cache.value === "object" && "$ref" in cache.value && "$ref" in $ref) {
-        if (cache.value.$ref === $ref.$ref) {
-          // Fire onCircular for cached circular refs so callers are notified of every occurrence
-          foundCircularReference(path, $refs, options);
-          return cache;
-        } else {
-          // no-op - fall through to re-process (handles external ref edge case)
-        }
-      } else {
-        foundCircularReference(path, $refs, options);
-        return cache;
-      }
+    }
+    // A relative $ref left by "ignore" may only be valid at the original
+    // occurrence. Rewritten cycles can be shared by their resolved URI.
+    if (cache.relocated || !$Ref.is$Ref(cache.value) || cache.value.$ref === $ref.$ref) {
+      foundCircularReference(path, $refs, options);
+      return cache;
     }
   }
 
@@ -341,7 +326,9 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
   if (!circular) {
     // Pointer resolution has already applied every $id scope along the resolved path. Re-applying
     // the resolved value's $id here would duplicate relative folder-changing identifiers.
-    // Determine if the dereferenced value is circular
+    const occurrence: Traversal = traversal.pending
+      ? { processedObjects: new Map(), cache: traversal.cache, pending: [] }
+      : traversal;
     const dereferenced = crawl(
       dereferencedValue,
       dereferencedLocation.path,
@@ -350,8 +337,7 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
       dereferencedLocation.legacyIdScope,
       pathFromRoot,
       parents,
-      processedObjects,
-      dereferencedCache,
+      occurrence,
       $refs,
       options,
       startTime,
@@ -360,33 +346,94 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
     );
     circular = dereferenced.circular;
     dereferencedValue = dereferenced.value;
+    if (occurrence.pending && traversal.pending) {
+      if (!circular) {
+        dereferencedValue = cloneWithReplacements(dereferencedValue, occurrence.pending, options.dereference ?? {});
+      } else if (options.dereference?.circular !== "ignore") {
+        // Back-edges must refer to the original object, not a copy.
+        for (const change of occurrence.pending) {
+          traversal.pending.push(change);
+        }
+      }
+    }
     if (circular && cache?.circular) {
       foundCircularReference(path, $refs, options);
     }
   }
 
+  let relocated = false;
   if (circular && !directCircular && options.dereference?.circular === "ignore") {
     // The user has chosen to "ignore" circular references, so don't change the value
     dereferencedValue = $ref;
-  }
-
-  if (directCircular && dereferencedValue !== $ref) {
-    // The pointer is a DIRECT circular reference (i.e. it references itself).
-    // So replace the $ref path with the absolute path from the JSON Schema root
-    dereferencedValue.$ref = pathFromRoot;
+  } else if (pointer.chainCircular && $Ref.is$Ref(dereferencedValue)) {
+    // A local cycle already points at its definition. Never move it to the
+    // last consumer. A fragment imported from another document or $id would
+    // instead select an unrelated value in the receiving resource.
+    const targetDocument = url.stripHash(pointer.$ref.sourcePath ?? pointer.$ref.path);
+    if (
+      targetDocument !== $refs._root$Ref.path ||
+      url.stripHash(scopeBase) !== url.stripHash(targetLocation.scopeBase)
+    ) {
+      // Only an unscoped direct self-reference can use the insertion path.
+      const useInsertionPath = directCircular && !dynamicIdScope && !targetLocation.dynamicIdScope;
+      dereferencedValue = { ...dereferencedValue, $ref: useInsertionPath ? pathFromRoot : $refPath };
+      relocated = true;
+    }
   }
 
   const dereferencedObject = {
     circular,
+    relocated,
     value: dereferencedValue,
   };
 
-  // only cache if no extra properties than $ref
-  if (Object.keys($ref).length === 1) {
-    dereferencedCache.set($refPath, dereferencedObject);
+  // A relocated circular marker has no traversed children, so its identity
+  // can be shared even when other replacements depend on their paths.
+  if ((!traversal.pending || relocated) && !$Ref.isExtended$Ref($ref)) {
+    traversal.cache.set($refPath, dereferencedObject);
   }
 
   return dereferencedObject;
+}
+
+/**
+ * Clone the target and its edited parents together. structuredClone preserves
+ * identity within a single call, so each parent points into the new target,
+ * even for arrays and shared objects. No source object is modified.
+ */
+function cloneWithReplacements(value: any, changes: Replacement[], options: DeepPartial<DereferenceOptions>) {
+  if (!changes.length) {
+    return value && typeof value === "object" ? structuredClone(value) : value;
+  }
+  const copy = structuredClone({ value, parents: changes.map((change) => change.parent) });
+  for (const [index, change] of changes.entries()) {
+    replaceReference(copy.parents[index], change.key, change.value, options);
+  }
+  return copy.value;
+}
+
+function replaceReference(
+  parent: Record<string, any>,
+  key: string,
+  value: any,
+  options: DeepPartial<DereferenceOptions>,
+) {
+  const reference = parent[key];
+  parent[key] = value;
+  if (
+    options.preservedProperties &&
+    !Array.isArray(reference) &&
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value)
+  ) {
+    for (const prop of options.preservedProperties) {
+      if (prop !== undefined && prop in reference) {
+        value[prop] = reference[prop];
+      }
+    }
+  }
+  options.onDereference?.(reference.$ref, value, parent, key);
 }
 
 /**

@@ -18,8 +18,9 @@ export type DeepPartial<T> = T extends (...args: never[]) => unknown
 /** Stops an operation from processing a root-relative schema occurrence and its descendants. */
 export type ExcludedPathMatcher = (path: string, value?: unknown) => boolean;
 
-/** Stable identity lets bundle traversal recognize when exclusions are path-independent. */
+/** Stable identities let traversals recognize when exclusions are path-independent. */
 export const defaultBundleExcludedPathMatcher: ExcludedPathMatcher = () => false;
+export const defaultDereferenceExcludedPathMatcher: ExcludedPathMatcher = () => false;
 
 export interface BundleOptions {
   /**
@@ -298,7 +299,7 @@ export const getJsonSchemaRefParserDefaultOptions = () => {
        *
        * @type {function}
        */
-      excludedPathMatcher: () => false,
+      excludedPathMatcher: defaultDereferenceExcludedPathMatcher,
       referenceResolution: "relative",
       mergeKeys: true,
     },
