@@ -1,7 +1,9 @@
 import convertPathToPosix from "./convert-path-to-posix.js";
 
 const forwardSlashPattern = /\//g;
-const protocolPattern = /^(\w{2,}):\/\//i;
+// Opaque identifiers such as urn:example:entry have no "//". Leave single
+// letters to the filesystem resolver for Windows drive paths.
+const protocolPattern = /^([a-z][a-z0-9+.-]+):/i;
 const jsonPointerSlash = /~1/g;
 const jsonPointerTilde = /~0/g;
 

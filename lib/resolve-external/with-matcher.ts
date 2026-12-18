@@ -52,12 +52,24 @@ interface ResolveContext<S extends object, O extends ParserOptions<S>> {
   documentLoads: Map<string, Promise<boolean>>;
   externalDocuments: Set<string>;
   excludedPaths: Set<string>;
+  unmatched: Map<string, string>;
+  deferred: Map<string, DeferredOccurrence[]>;
+}
+
+interface DeferredOccurrence {
+  resume: () => Promise<void>;
+  crawlSiblings?: () => Promise<void>;
+}
+
+class PendingAlias {
+  constructor(readonly path: string) {}
 }
 
 export default async function resolveExternalWithMatcher<S extends object, O extends ParserOptions<S>>(
   parser: $RefParser<S, O>,
   options: O,
   excludedPathMatcher: ExcludedPathMatcher,
+  unmatched: Map<string, string>,
 ) {
   const rootPath = parser.$refs._root$Ref.path!;
   const rootScopeBase = parser.$refs._root$Ref.dynamicIdScope
@@ -70,6 +82,8 @@ export default async function resolveExternalWithMatcher<S extends object, O ext
     documentLoads: new Map(),
     externalDocuments: new Set(),
     excludedPaths: new Set(),
+    unmatched,
+    deferred: new Map(),
   };
 
   await crawlOccurrence(
@@ -87,6 +101,37 @@ export default async function resolveExternalWithMatcher<S extends object, O ext
     context,
   );
   await completeExternalDocumentInventory(context);
+}
+
+/** Match newly registered resources at their logical paths before scanning unmounted siblings. */
+async function resumeAliases<S extends object, O extends ParserOptions<S>>(context: ResolveContext<S, O>) {
+  while (context.deferred.size) {
+    const ready: Promise<void>[] = [];
+    for (const [path, occurrences] of context.deferred) {
+      if (context.$refs._aliases[path]) {
+        context.deferred.delete(path);
+        for (const occurrence of occurrences) {
+          ready.push(occurrence.resume());
+        }
+      }
+    }
+    if (!ready.length && !context.externalDocuments.size) {
+      // A sibling of an extended reference can itself load the missing
+      // resource. Try it once, retaining the logical occurrence for later.
+      for (const occurrences of context.deferred.values()) {
+        for (const occurrence of occurrences) {
+          if (occurrence.crawlSiblings) {
+            ready.push(occurrence.crawlSiblings());
+            delete occurrence.crawlSiblings;
+          }
+        }
+      }
+    }
+    if (!ready.length) {
+      break;
+    }
+    await Promise.all(ready);
+  }
 }
 
 /** Crawls one logical occurrence, keeping its URI provenance separate from its root-relative path. */
@@ -112,6 +157,21 @@ async function crawlOccurrence<S extends object, O extends ParserOptions<S>>(
   const nextActiveObjects: ObjectChain = { value, ...(activeObjects ? { parent: activeObjects } : {}) };
   if ($Ref.is$Ref(value) && $Ref.isAllowed$Ref(value, context.options)) {
     const traversed = await crawlReferenceOccurrence(occurrence, pathFromRoot, activeReferences, context);
+    if (traversed instanceof PendingAlias) {
+      // A pointer may cross a missing alias partway through its tokens.
+      // Resume this occurrence without repeating its matcher callback.
+      const occurrences = context.deferred.get(traversed.path) ?? [];
+      const deferred: DeferredOccurrence = {
+        resume: () => crawlOccurrence(occurrence, pathFromRoot, activeObjects, activeReferences, context, true),
+      };
+      if ($Ref.isExtended$Ref(value)) {
+        deferred.crawlSiblings = () =>
+          crawlChildren(occurrence, pathFromRoot, nextActiveObjects, activeReferences, context);
+      }
+      occurrences.push(deferred);
+      context.deferred.set(traversed.path, occurrences);
+      return;
+    }
     if (!traversed && $Ref.isExtended$Ref(value)) {
       await crawlChildren(occurrence, pathFromRoot, nextActiveObjects, activeReferences, context);
     }
@@ -213,8 +273,8 @@ async function crawlReferenceOccurrence<S extends object, O extends ParserOption
     ...(activeReferences ? { parent: activeReferences } : {}),
   };
   const target = await selectTarget(resolvedPath, pathFromRoot, context, nextActiveReferences);
-  if (!target) {
-    return false;
+  if (!target || target instanceof PendingAlias) {
+    return target ?? false;
   }
 
   const effective = mergeReferenceOccurrence(source, target, context.options.dereference?.mergeKeys ?? true);
@@ -247,6 +307,8 @@ async function loadExternalDocument<S extends object, O extends ParserOptions<S>
       url: resolvedPath,
       baseUrl: resolutionBase,
       reference: reference.$ref,
+      sourcePath: path,
+      unmatched: context.unmatched,
     },
     context.$refs,
     context.options,
@@ -289,7 +351,16 @@ async function completeExternalDocumentInventory<S extends object, O extends Par
   context: ResolveContext<S, O>,
 ) {
   const rootPath = url.stripHash(context.$refs._root$Ref.path!);
-  for (const documentPath of context.externalDocuments) {
+  const documents = context.externalDocuments.values();
+  while (true) {
+    if (context.deferred.size) {
+      await resumeAliases(context);
+    }
+    const { value: documentPath, done } = documents.next();
+    if (done) {
+      return;
+    }
+    context.externalDocuments.delete(documentPath);
     if (documentPath === rootPath) {
       continue;
     }
@@ -441,9 +512,12 @@ async function selectTarget<S extends object, O extends ParserOptions<S>>(
   pathFromRoot: string,
   context: ResolveContext<S, O>,
   activeReferences: ReferenceChain | undefined,
-): Promise<LocatedValue | undefined> {
+): Promise<LocatedValue | PendingAlias | undefined> {
   const documentPath = url.stripHash(resolvedPath);
   const ref = context.$refs._get$Ref(documentPath);
+  if (!ref && context.unmatched.has(documentPath)) {
+    return new PendingAlias(documentPath);
+  }
   if (!ref || isHandledError(ref.value)) {
     return;
   }
@@ -472,8 +546,8 @@ async function selectTarget<S extends object, O extends ParserOptions<S>>(
 
   for (let index = 0; index < tokens.length; index++) {
     const followed = await followIntermediateReferences(current, pathFromRoot, context, activeReferences);
-    if (!followed) {
-      return;
+    if (!followed || followed instanceof PendingAlias) {
+      return followed;
     }
     current = followed;
 
@@ -511,7 +585,7 @@ async function followIntermediateReferences<S extends object, O extends ParserOp
   pathFromRoot: string,
   context: ResolveContext<S, O>,
   activeReferences: ReferenceChain | undefined,
-): Promise<LocatedValue | undefined> {
+): Promise<LocatedValue | PendingAlias | undefined> {
   let current = initial;
   let referenceChain = activeReferences;
 
@@ -554,8 +628,8 @@ async function followIntermediateReferences<S extends object, O extends ParserOp
       ...(referenceChain ? { parent: referenceChain } : {}),
     };
     const target = await selectTarget(resolvedPath, pathFromRoot, context, nextReferenceChain);
-    if (!target) {
-      return;
+    if (!target || target instanceof PendingAlias) {
+      return target;
     }
 
     current = mergeReferenceOccurrence(current, target, context.options.dereference?.mergeKeys ?? true);

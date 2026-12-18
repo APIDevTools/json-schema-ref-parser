@@ -1,9 +1,9 @@
 import $Ref from "./ref.js";
-import parse from "./parse.js";
+import parse, { type ParseTarget } from "./parse.js";
 import { resolveReferencePath } from "./resolve-external/reference-path.js";
 import resolveExternalWithMatcher from "./resolve-external/with-matcher.js";
 import * as url from "./util/url.js";
-import { isHandledError } from "./util/errors.js";
+import { isHandledError, UnmatchedResolverError } from "./util/errors.js";
 import { walkSchema } from "./util/schema-resources.js";
 import type $Refs from "./refs.js";
 import type { ParserOptions } from "./options.js";
@@ -20,31 +20,41 @@ import type $RefParser from "./index.js";
  * The promise resolves once all JSON references in the schema have been resolved,
  * including nested references that are contained in externally-referenced files.
  */
-function resolveExternal<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
+async function resolveExternal<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
   parser: $RefParser<S, O>,
   options: O,
 ) {
   const nestedMatcher = (options.resolve as Record<string, unknown> | undefined)?.excludedPathMatcher;
   if (typeof nestedMatcher === "function") {
-    return Promise.reject(
-      new TypeError("Use the top-level resolveExcludedPathMatcher option; resolve keys are resolver plugins."),
-    );
+    throw new TypeError("Use the top-level resolveExcludedPathMatcher option; resolve keys are resolver plugins.");
   }
 
   if (!options.resolve?.external) {
     // Nothing to resolve, so exit early
-    return Promise.resolve();
+    return;
   }
 
+  // Only URIs with no matching resolver can wait for a canonical ID. Real
+  // reads still start concurrently and their errors propagate as usual.
+  const unmatched = new Map<string, string>();
   if (options.resolveExcludedPathMatcher) {
-    return resolveExternalWithMatcher(parser, options, options.resolveExcludedPathMatcher);
+    await resolveExternalWithMatcher(parser, options, options.resolveExcludedPathMatcher, unmatched);
+  } else {
+    const root = parser.$refs._root$Ref;
+    await crawl(parser.schema, root.path!, root.dynamicIdScope, parser.$refs, options, unmatched);
   }
 
-  try {
-    const root = parser.$refs._root$Ref;
-    return crawl(parser.schema, root.path!, root.dynamicIdScope, parser.$refs, options);
-  } catch (e) {
-    return Promise.reject(e);
+  for (const [path, sourcePath] of unmatched) {
+    if (parser.$refs._aliases[path]) {
+      continue;
+    }
+    if (!options.continueOnError) {
+      throw new SyntaxError(`Unable to resolve $ref pointer "${path}"`);
+    }
+    const error = new UnmatchedResolverError(path);
+    error.source = decodeURI(url.stripHash(sourcePath));
+    error.path = url.safePointerToPath(url.getHash(sourcePath));
+    parser.$refs._add(path).value = error;
   }
 }
 
@@ -55,6 +65,7 @@ function crawl<S extends object, O extends ParserOptions<S>>(
   dynamicIdScope: boolean,
   $refs: $Refs<S, O>,
   options: O,
+  unmatched: Map<string, string>,
 ): Promise<unknown[]> {
   const loads: Promise<unknown>[] = [];
   walkSchema(value, path, dynamicIdScope, (node, sourcePath, scopeBase) => {
@@ -68,8 +79,12 @@ function crawl<S extends object, O extends ParserOptions<S>>(
       // Check access at every occurrence, including cache hits. parse() registers
       // each new document before its first await, so only that load needs a promise.
       const target = resolveReferencePath(baseUrl, reference, sourcePath, $refs, options);
-      if (target && !$refs._get$Ref(url.stripHash(target))) {
-        loads.push(loadDocument({ url: target, baseUrl, reference }, sourcePath, $refs, options));
+      if (!target) {
+        return;
+      }
+      const documentPath = url.stripHash(target);
+      if (!$refs._get$Ref(documentPath) && !unmatched.has(documentPath)) {
+        loads.push(loadDocument({ url: target, baseUrl, reference, sourcePath, unmatched }, $refs, options));
       }
     } catch (err) {
       // Keep errors in traversal order alongside the other pending loads.
@@ -80,24 +95,23 @@ function crawl<S extends object, O extends ParserOptions<S>>(
 }
 
 async function loadDocument<S extends object, O extends ParserOptions<S>>(
-  target: { url: string; baseUrl: string; reference: string },
-  sourcePath: string,
+  target: ParseTarget,
   $refs: $Refs<S, O>,
   options: O,
 ) {
   const withoutHash = url.stripHash(target.url);
   try {
     const result = await parse(target, $refs, options);
-    const parsedRef = $refs._get$Ref(withoutHash);
-    return crawl(result, withoutHash, parsedRef?.dynamicIdScope ?? false, $refs, options);
+    const parsedRef = $refs._$refs[withoutHash];
+    return parsedRef ? crawl(result, withoutHash, parsedRef.dynamicIdScope, $refs, options, target.unmatched) : [];
   } catch (err) {
     if (!options?.continueOnError || !isHandledError(err)) {
       throw err;
     }
 
     if ($refs._$refs[withoutHash]) {
-      err.source = decodeURI(url.stripHash(sourcePath));
-      err.path = url.safePointerToPath(url.getHash(sourcePath));
+      err.source = decodeURI(url.stripHash(target.sourcePath));
+      err.path = url.safePointerToPath(url.getHash(target.sourcePath));
     }
 
     return [];

@@ -10,12 +10,14 @@ import {
 } from "./util/errors.js";
 import type $Refs from "./refs.js";
 import type { ParserOptions } from "./options.js";
-import type { FileInfo, JSONSchema } from "./types/index.js";
+import type { FileInfo, JSONSchema, Plugin } from "./types/index.js";
 
-interface ParseTarget {
+export interface ParseTarget {
   url: string;
-  reference?: string;
-  baseUrl?: string;
+  reference: string;
+  baseUrl: string;
+  sourcePath: string;
+  unmatched: Map<string, string>;
 }
 
 /**
@@ -60,7 +62,15 @@ async function parse<S extends object = JSONSchema, O extends ParserOptions<S> =
 
   // Read the file and then parse the data
   try {
-    const resolver = await readFile<S, O>(file, options, $refs);
+    const resolvers = filter(all(options.resolve), "canRead", file, undefined, $refs);
+    if (!resolvers.length && typeof target !== "string") {
+      // Another document may declare this URI as its $id. A pending physical
+      // document would prevent _addAlias from registering that resource.
+      delete $refs._$refs[path];
+      target.unmatched.set(path, target.sourcePath);
+      return;
+    }
+    const resolver = await readFile<S, O>(file, options, $refs, resolvers);
     $ref.pathType = resolver.plugin.name;
     file.data = resolver.result;
 
@@ -88,6 +98,7 @@ async function parse<S extends object = JSONSchema, O extends ParserOptions<S> =
  * @param file.extension - The lowercased file extension (e.g. ".txt", ".html", etc.)
  * @param options
  * @param $refs
+ * @param resolvers      - The resolvers that matched the file
  * @returns
  * The promise resolves with the raw file contents and the resolver that was used.
  */
@@ -95,13 +106,8 @@ async function readFile<S extends object = JSONSchema, O extends ParserOptions<S
   file: FileInfo,
   options: O,
   $refs: $Refs<S, O>,
+  resolvers: Plugin[],
 ): Promise<any> {
-  // console.log('Reading %s', file.url);
-
-  // Find the resolvers that can read this file
-  let resolvers = all(options.resolve);
-  resolvers = filter(resolvers, "canRead", file, undefined, $refs);
-
   // Run the resolvers, in order, until one of them succeeds
   sort(resolvers);
   try {

@@ -332,14 +332,17 @@ function inventory$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
   if (extended && options.dereference?.mergeKeys !== false) {
     preserveOverlappingRefs($ref, target.value, context.overlappingRefs);
   }
+  // Group external aliases with their physical targets so serializing a
+  // bundle cannot duplicate the same $id. Keep the URI scope for rewriting.
+  const sourcePath = external && alias?.sourcePath;
   const entry = {
     $ref, // The JSON Reference (e.g. {$ref: string})
     parent: $refParent, // The object that contains this $ref pointer
     key: $refKey, // The key in `parent` that is the $ref pointer
     pathFromRoot, // The path to the $ref pointer, from the JSON Schema root
     depth, // How far from the JSON Schema root is this $ref pointer?
-    file, // The file that the $ref pointer resolves to
-    hash, // The hash within `file` that the $ref pointer resolves to
+    file: sourcePath ? url.stripHash(sourcePath) : file,
+    hash: sourcePath ? url.getHash(sourcePath) + hash.slice(1) : hash,
     value: target.value, // The resolved value of the $ref pointer
     circular: pointer.circular, // Is this $ref pointer DIRECTLY circular? (i.e. it references itself)
     extended, // Does this $ref extend its resolved value? (i.e. it has extra properties, in addition to "$ref")
