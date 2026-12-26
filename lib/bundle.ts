@@ -1173,61 +1173,80 @@ function resolvePathThroughRefs(
     return refPath;
   }
 
-  const segments = Pointer.parse(refPath);
-  let current: unknown = schema;
-  const resolvedSegments: string[] = [];
-
-  for (const seg of segments) {
-    if (!isObject(current) || resourceRoots.get(current) !== schema) {
-      // Do not follow a fragment reference after crossing into another resource.
-      return refPath;
-    }
-
-    // If the next token is an own sibling of an extended $ref, the pointer
-    // addresses that sibling directly and must not be rewritten through the
-    // $ref target. Only follow the $ref when the literal object has no such key.
-    if (
-      !Object.prototype.hasOwnProperty.call(current, seg) &&
-      "$ref" in current &&
-      typeof current.$ref === "string" &&
-      isInternalPointer(current.$ref)
-    ) {
-      // Follow the $ref and restart the path from its target
-      const targetSegments = Pointer.parse(current.$ref);
-      resolvedSegments.length = 0;
-      resolvedSegments.push(...targetSegments);
-      current = walkPath(schema, current.$ref, resourceRoots);
-      if (!isObject(current)) {
-        return refPath;
-      }
-    }
-
-    current = current[seg];
-    resolvedSegments.push(seg);
-  }
-
-  return Pointer.join("#", resolvedSegments);
+  const resolved = resolveSegmentsThroughRefs(schema, Pointer.parse(refPath), resourceRoots, new Set());
+  return resolved ? Pointer.join("#", resolved) : refPath;
 }
 
-/**
- * Walks a JSON pointer path through a schema object, returning the value at that path.
- */
-function walkPath(schema: object, path: string, resourceRoots: Map<object, object | undefined>): unknown {
-  if (!isInternalPointer(path)) {
-    return undefined;
-  }
+function resolveSegmentsThroughRefs(
+  schema: object,
+  initialSegments: string[],
+  resourceRoots: Map<object, object | undefined>,
+  visiting: Set<object>,
+): string[] | undefined {
+  let segments = initialSegments;
+  // Each intermediate $ref target is resolved to literal segments before
+  // splicing, so remaining is non-increasing along the outer walk. Tracking the
+  // smallest remaining suffix per followed $ref stops direct/indirect cycles,
+  // while `visiting` stops expanding cycles during recursive target resolution.
+  const minRemainingByRef = new Map<object, number>();
 
-  const segments = Pointer.parse(path);
-  let current: unknown = schema;
+  for (;;) {
+    let current: unknown = schema;
+    let followedRef = false;
 
-  for (const seg of segments) {
-    if (!isObject(current) || resourceRoots.get(current) !== schema) {
-      return undefined;
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (!isObject(current) || resourceRoots.get(current) !== schema) {
+        // Do not follow a fragment reference after crossing into another resource.
+        return undefined;
+      }
+
+      // If the next token is an own sibling of an extended $ref, the pointer
+      // addresses that sibling directly and must not be rewritten through the
+      // $ref target. Only follow the $ref when the literal object has no such key.
+      if (
+        !Object.prototype.hasOwnProperty.call(current, seg) &&
+        "$ref" in current &&
+        typeof current.$ref === "string" &&
+        (current.$ref === "#" || isInternalPointer(current.$ref))
+      ) {
+        const remaining = segments.length - i;
+        const previousMin = minRemainingByRef.get(current);
+        if (visiting.has(current) || (previousMin !== undefined && remaining >= previousMin)) {
+          return undefined;
+        }
+        minRemainingByRef.set(current, remaining);
+
+        let targetSegments: string[];
+        if (current.$ref === "#") {
+          targetSegments = [];
+        } else {
+          visiting.add(current);
+          const resolvedTarget = resolveSegmentsThroughRefs(
+            schema,
+            Pointer.parse(current.$ref),
+            resourceRoots,
+            visiting,
+          );
+          visiting.delete(current);
+          if (!resolvedTarget) {
+            return undefined;
+          }
+          targetSegments = resolvedTarget;
+        }
+
+        segments = [...targetSegments, ...segments.slice(i)];
+        followedRef = true;
+        break;
+      }
+
+      current = current[seg];
     }
-    current = current[seg];
-  }
 
-  return current;
+    if (!followedRef) {
+      return segments;
+    }
+  }
 }
 
 /** Keep an imported identifier relative when it can be expressed from its new parent. */
