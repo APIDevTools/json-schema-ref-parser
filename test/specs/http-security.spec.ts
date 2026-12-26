@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
 import { gzipSync } from "node:zlib";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
-import $RefParser from "../../lib/index.js";
+import $RefParser, { HTTPResolver } from "../../lib/index.js";
 
 const lookupMock = vi.hoisted(() => vi.fn());
 const httpsRequestMock = vi.hoisted(() => vi.fn());
@@ -101,6 +101,27 @@ describe.skipIf(isBrowser)("HTTP request security", () => {
     expect(lookupMock).toHaveBeenCalledWith("public-looking.example", { all: true, verbatim: true });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(httpsRequestMock).not.toHaveBeenCalled();
+  });
+
+  it("applies the same IPv6 policy to literal addresses and mixed DNS results", async () => {
+    const address = "64:ff9b::a00:1";
+    const file = { url: `https://[${address}]/schema.json`, extension: ".json", hash: "" };
+    expect(HTTPResolver.canRead(file)).toBe(false);
+    expect(HTTPResolver.canRead.call({ ...HTTPResolver, safeUrlResolver: false }, file)).toBe(true);
+
+    lookupMock.mockResolvedValue([
+      { address: "93.184.216.34", family: 4 },
+      { address, family: 6 },
+    ]);
+    await expect($RefParser.parse("https://mixed.example/schema.json")).rejects.toThrow("Unsafe URL blocked");
+    expect(httpsRequestMock).not.toHaveBeenCalled();
+  });
+
+  it("checks an IPv6 redirect before opening another connection", async () => {
+    mockRequestOnce(fakeResponse(302, { location: "https://[2002:a00:1::]/schema.json" }));
+    await expect($RefParser.parse("https://trusted.example/schema.json")).rejects.toThrow("Unsafe URL blocked");
+    expect(httpsRequestMock).toHaveBeenCalledOnce();
+    expect(lookupMock).toHaveBeenCalledOnce();
   });
 
   it("validates a redirect target's resolved addresses before fetching it", async () => {

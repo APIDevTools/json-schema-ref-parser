@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import $Refs from "../../../lib/refs.js";
 import { resolveReferencePath } from "../../../lib/resolve-external/reference-path.js";
@@ -9,6 +9,13 @@ const local = "file:///schemas/local.json";
 const noReaders = { resolve: { file: false, http: false } };
 
 describe.skipIf(typeof window !== "undefined")("reference document origin", () => {
+  it("rejects a local alias when the loader would look up a different document", () => {
+    const refs = new $Refs();
+    refs._add(remote);
+    refs._addAlias("/schemas/local.json", {}, "http", true, false, remote + "#/resource");
+    expect(() => resolveReferencePath("/schemas/", "local.json", remote, refs, {})).toThrow(ResolverError);
+  });
+
   it("checks access independently for each referring document before or after a target is registered", () => {
     const refs = new $Refs();
     const origin = refs._add(remote);
@@ -31,6 +38,22 @@ describe.skipIf(typeof window !== "undefined")("reference document origin", () =
   for (const withMatcher of [false, true]) {
     const options = { ...noReaders, ...(withMatcher ? { resolveExcludedPathMatcher: () => false } : {}) };
     const mode = withMatcher ? "with a matcher" : "without a matcher";
+
+    it(`keeps an explicit HTTP resource ID away from the file resolver ${mode}`, async () => {
+      const read = vi.fn(() => "{}");
+      const id = "https://aaa.nonexistanturl.com/schemas/item.json";
+      const resource = { $id: id, type: "string" };
+      const schema = { $id: remote, resource, item: { $ref: id } };
+      const parser = new $RefParser<{ item: typeof resource }>();
+      const result = await parser.dereference(remote, schema, {
+        ...options,
+        resolve: { http: false, file: { read } },
+      });
+
+      expect(read).not.toHaveBeenCalled();
+      expect(parser.$refs.paths()).toEqual([remote]);
+      expect(result.item).toBe(resource);
+    });
 
     it(`reports the referring property when root-relative resolution selects a local path ${mode}`, async () => {
       const schema = { properties: { item: { $ref: "item.json" } } };

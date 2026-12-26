@@ -1,4 +1,4 @@
-import $Ref from "./ref.js";
+import $Ref, { type ResolutionContext } from "./ref.js";
 import * as url from "./util/url.js";
 import type { JSONValue } from "./types/index.js";
 import type { ParserOptions } from "./options.js";
@@ -164,6 +164,7 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
    * @param [options]
    * @param visitedRefPaths - the active paths in the current reference chain
    * @param resolveFinalReference - whether to follow a `$ref` at the resolved value
+   * @param context - chain shortcuts and merge budget for the current operation
    * @returns
    * @protected
    */
@@ -173,6 +174,7 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
     options?: O,
     visitedRefPaths?: Set<string>,
     resolveFinalReference = true,
+    context?: ResolutionContext,
   ) {
     const absPath = url.resolve(this._getRoot().path, path);
     const $ref = this._getRef(absPath);
@@ -181,7 +183,7 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
       throw new Error(`Error resolving $ref pointer "${path}". \n"${url.stripHash(absPath)}" not found.`);
     }
 
-    return $ref.resolve(absPath, options, path, pathFromRoot, visitedRefPaths, resolveFinalReference);
+    return $ref.resolve(absPath, options, path, pathFromRoot, visitedRefPaths, resolveFinalReference, context);
   }
 
   /**

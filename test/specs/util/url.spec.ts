@@ -31,6 +31,15 @@ describe("Return the extension of a URL", () => {
 });
 
 describe("Resolve URL fragments", () => {
+  it.each(["aaa.nonexistanturl.com", "relative.invalid"])("preserves explicit URL origins for %s", (host) => {
+    const root = `https://${host}/schemas/root.json`;
+    expect($url.resolve("/local/", root)).toBe(root);
+    expect($url.resolve(root, "../other.json")).toBe(`https://${host}/other.json`);
+    expect($url.resolve("/local/", `//${host}/schemas/root.json`)).toBe(root);
+    expect($url.resolve("/local/", `  /\t/${host}/schemas/root.json`)).toBe(root);
+    expect($url.resolve("/local/", "child.json#/path")).toBe("/local/child.json#/path");
+  });
+
   it("should preserve backslashes in query strings and fragments", () => {
     expect($url.resolve("https://example.com/schema.json", "?value=a\\b#/definitions/a\\b")).to.equal(
       "https://example.com/schema.json?value=a\\b#/definitions/a\\b",
@@ -104,6 +113,14 @@ if (!process.env.BROWSER) {
       "http://[::ffff:7f00:1]:9099/schema.json",
       "http://[::ffff:169.254.169.254]/latest/meta-data/",
       "http://[::ffff:a9fe:a9fe]/latest/meta-data/",
+      "https://[64:ff9b::127.0.0.1]/schema.json",
+      "https://[64:ff9b::a9fe:a9fe]/schema.json",
+      "https://[64:ff9b:1:abcd::1]/schema.json",
+      "https://[100::abcd]/schema.json",
+      "https://[2002:7f00:1::]/schema.json",
+      "https://[2001:0:a00:1::]/schema.json",
+      "https://[2001:0:808:808::80ff:fffe]/schema.json",
+      "https://[::ffff:0:c0a8:101]/schema.json",
       "http://[fc00::1]/schema.json",
       "http://[fe80::1]/schema.json",
       "http://service.local/schema.json",
@@ -116,6 +133,9 @@ if (!process.env.BROWSER) {
       "https://100.63.255.255/schema.json",
       "https://100.128.0.0/schema.json",
       "https://[2001:4860:4860::8888]/schema.json",
+      "https://[64:ff9b::808:808]/schema.json",
+      "https://[2002:808:808::1]/schema.json",
+      "https://[::ffff:0:808:808]/schema.json",
     ];
 
     it.each(unsafeUrls)("should block %s", (unsafeUrl) => {

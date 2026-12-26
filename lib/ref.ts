@@ -22,6 +22,47 @@ export interface ReferenceObject extends Record<string, unknown> {
 
 export type $RefError = JSONParserError | ResolverError | ParserError | MissingPointerError;
 
+/** Limit the total work of expanding references in one operation. */
+export class PropertyBudget {
+  private copied = 0;
+
+  constructor(
+    private readonly option: "maxMergedProperties" | "maxClonedProperties",
+    private readonly limit = 1_000_000,
+  ) {}
+
+  add(count = 1) {
+    this.copied += count;
+    if (this.copied > this.limit) {
+      throw new RangeError(`Exceeded dereference.${this.option} (${this.limit}) while copying reference properties.`);
+    }
+  }
+}
+
+/** Shared only by the pointer lookups of one bundle or dereference pass. */
+export class ResolutionContext {
+  private readonly chains = new Map<string, { next: string; path: string; indirections: number }>();
+  readonly merges: PropertyBudget;
+
+  constructor(maxMergedProperties?: number) {
+    this.merges = new PropertyBudget("maxMergedProperties", maxMergedProperties);
+  }
+
+  /** Walk overlong chains normally to report the exact link that exceeds maxDepth. */
+  getShortcut(path: string, next: string, remainingDepth: number) {
+    const cached = this.chains.get(path);
+    return cached?.next === next && cached.indirections <= remainingDepth ? cached : undefined;
+  }
+
+  /** The final hop already points directly to the target or used an existing shortcut. */
+  rememberChain(start: string, hops: string[], target: string, indirections: number) {
+    for (let i = 0; i + 1 < hops.length; i++) {
+      this.chains.set(start, { next: hops[i], path: target, indirections: indirections - i });
+      start = hops[i];
+    }
+  }
+}
+
 /**
  * This class represents a single JSON reference and its resolved value.
  *
@@ -138,6 +179,7 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
    * @param pathFromRoot - The path of `obj` from the schema root
    * @param visitedRefPaths - the active paths in the current reference chain
    * @param resolveFinalReference - whether to follow a `$ref` at the resolved value
+   * @param context - chain shortcuts and merge budget for the current operation
    * @returns
    */
   resolve(
@@ -147,8 +189,9 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
     pathFromRoot?: string,
     visitedRefPaths?: Set<string>,
     resolveFinalReference = true,
+    context?: ResolutionContext,
   ) {
-    const pointer = new Pointer<S, O>(this, path, friendlyPath);
+    const pointer = new Pointer<S, O>(this, path, friendlyPath, context);
     try {
       const resolved = pointer.resolve(this.value, options, pathFromRoot, visitedRefPaths, resolveFinalReference);
       if (resolved.value === nullSymbol) {
@@ -308,12 +351,14 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
     $ref: ReferenceObject,
     resolvedValue: unknown,
     options?: O,
+    budget?: PropertyBudget,
   ): unknown {
     if (isObject(resolvedValue) && $Ref.isExtended$Ref($ref)) {
+      budget ??= new PropertyBudget("maxMergedProperties", options?.dereference?.maxMergedProperties);
       const merged: Record<string, unknown> = {};
       for (const key of Object.keys($ref)) {
         if (key !== "$ref") {
-          defineDataProperty(merged, key, $ref[key]);
+          defineDataProperty(merged, key, $ref[key], budget);
         }
       }
 
@@ -321,7 +366,7 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
 
       for (const key of Object.keys(resolvedValue)) {
         if (!Object.hasOwn(merged, key)) {
-          defineDataProperty(merged, key, resolvedValue[key]);
+          defineDataProperty(merged, key, resolvedValue[key], budget);
         } else {
           // Key is already in merged, so we should merge them if both are objects
           if (
@@ -331,7 +376,7 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
             typeof resolvedValue[key] === "object" &&
             resolvedValue[key] !== null
           ) {
-            defineDataProperty(merged, key, deepMerge(resolvedValue[key], merged[key]));
+            defineDataProperty(merged, key, deepMerge(resolvedValue[key], merged[key], budget), budget);
           }
         }
       }
@@ -352,7 +397,7 @@ function safelyDecodeURI(value: string): string {
   }
 }
 
-function deepMerge(target: unknown, source: unknown): unknown {
+function deepMerge(target: unknown, source: unknown, budget: PropertyBudget): unknown {
   // If either isn't an object, just return source (overwrite)
   if (!isObject(target)) {
     return source;
@@ -363,11 +408,11 @@ function deepMerge(target: unknown, source: unknown): unknown {
   // Arrays are replacement values, including when an object replaces a target
   // array. Merging object keys into an array would hide them during serialization.
   if (Array.isArray(source) || Array.isArray(target)) {
-    return cloneEnumerableProperties(source);
+    return cloneEnumerableProperties(source, budget);
   }
 
   // Ensure we don't mutate target directly
-  const output = cloneEnumerableProperties(target);
+  const output = cloneEnumerableProperties(target, budget);
 
   for (const key of Object.keys(source)) {
     const sourceValue = source[key];
@@ -377,13 +422,13 @@ function deepMerge(target: unknown, source: unknown): unknown {
       mergedValue = sourceValue;
     } else if (Array.isArray(sourceValue)) {
       // Arrays from the extending value replace the target array entirely.
-      mergedValue = cloneEnumerableProperties(sourceValue);
+      mergedValue = cloneEnumerableProperties(sourceValue, budget);
     } else {
       const targetValue = Object.hasOwn(target, key) ? target[key] : undefined;
-      mergedValue = deepMerge(targetValue, sourceValue);
+      mergedValue = deepMerge(targetValue, sourceValue, budget);
     }
 
-    defineDataProperty(output, key, mergedValue);
+    defineDataProperty(output, key, mergedValue, budget);
   }
 
   return output;
@@ -394,17 +439,21 @@ function deepMerge(target: unknown, source: unknown): unknown {
  * property is important for JSON keys such as `__proto__`, which must not invoke Object.prototype's
  * legacy prototype setter.
  */
-function cloneEnumerableProperties(value: Record<string, unknown>): Record<string, unknown> | unknown[] {
+function cloneEnumerableProperties(
+  value: Record<string, unknown>,
+  budget: PropertyBudget,
+): Record<string, unknown> | unknown[] {
   const clone: Record<string, unknown> | unknown[] = Array.isArray(value) ? new Array<unknown>(value.length) : {};
 
   for (const key of Object.keys(value)) {
-    defineDataProperty(clone, key, value[key]);
+    defineDataProperty(clone, key, value[key], budget);
   }
 
   return clone;
 }
 
-function defineDataProperty(target: object, key: string, value: unknown): void {
+function defineDataProperty(target: object, key: string, value: unknown, budget: PropertyBudget): void {
+  budget.add();
   Object.defineProperty(target, key, {
     configurable: true,
     enumerable: true,

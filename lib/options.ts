@@ -121,6 +121,23 @@ export interface DereferenceOptions {
   maxDepth?: number;
 
   /**
+   * Maximum number of properties copied when merging references with sibling
+   * keys in one dereference operation. Exceeding it throws a RangeError.
+   *
+   * Default: 1,000,000
+   */
+  maxMergedProperties?: number;
+
+  /**
+   * Maximum number of properties copied across all reference clones in one
+   * dereference operation. Applies only when cloneReferences is enabled.
+   * Exceeding it throws a RangeError.
+   *
+   * Default: 1,000,000
+   */
+  maxClonedProperties?: number;
+
+  /**
    * Whether to create independent clones of each `$ref` target value instead of
    * reusing the same JS object reference. When `false` (the default), multiple
    * `$ref` pointers that resolve to the same value will all share the same object
