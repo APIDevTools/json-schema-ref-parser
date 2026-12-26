@@ -164,7 +164,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
         const targetFound = Pointer.join("", found);
         const parentPath = pathFromRoot?.replace(path, "");
 
-        throw new MissingPointerError(token, safelyDecodeURI(this.originalPath), targetRef, targetFound, parentPath);
+        throw new MissingPointerError(token, url.safeDecodeURI(this.originalPath), targetRef, targetFound, parentPath);
       }
 
       if (
@@ -203,7 +203,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
         const targetFound = Pointer.join("", found);
         const parentPath = pathFromRoot?.replace(path, "");
 
-        throw new MissingPointerError(token, safelyDecodeURI(this.originalPath), targetRef, targetFound, parentPath);
+        throw new MissingPointerError(token, url.safeDecodeURI(this.originalPath), targetRef, targetFound, parentPath);
       } else {
         const child = parent[token];
         const source =
@@ -362,14 +362,6 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
     }
 
     return base;
-  }
-}
-
-function safelyDecodeURI(value: string) {
-  try {
-    return decodeURI(value);
-  } catch {
-    return value;
   }
 }
 

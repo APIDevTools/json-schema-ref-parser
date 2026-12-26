@@ -7,6 +7,7 @@ import {
   JSONParserErrorGroup,
   ResolverError,
   MissingPointerError,
+  UnmatchedResolverError,
 } from "../../../lib/util/errors.js";
 
 describe("Report correct error source and path for", () => {
@@ -89,7 +90,7 @@ describe("Report correct error source and path for", () => {
   });
 });
 
-describe("continueOnError with a document URL containing a malformed percent escape", () => {
+describe("continueOnError with percent escapes in the source URL", () => {
   // `decodeURI` throws on a bare "%", which previously replaced the collected errors with a URIError.
   const failingResolver = {
     order: 1,
@@ -99,20 +100,32 @@ describe("continueOnError with a document URL containing a malformed percent esc
     },
   };
 
-  for (const base of ["http://example.com/100%/root.json", "http://example.com/a%zz/root.json"]) {
-    it(`collects errors for ${base}`, async () => {
+  for (const withMatcher of [false, true]) {
+    it.each([
+      ["100%", "100%"],
+      ["a%zz", "a%zz"],
+      ["%E1%80", "%E1%80"],
+      ["a%20b%23%2F", "a b%23%2F"],
+    ])(`collects errors for %s (path matcher: ${withMatcher})`, async (encoded, expected) => {
+      const source = `http://example.com/${expected}/root.json`;
       try {
         await new $RefParser().dereference(
-          base,
-          { a: { $ref: "missing.json" }, b: { $ref: "#/nope" } },
-          { continueOnError: true, resolve: { http: failingResolver } },
+          `http://example.com/${encoded}/root.json`,
+          { remote: { $ref: "missing.json" }, local: { $ref: "#/nope" }, unmatched: { $ref: "urn:example:missing" } },
+          {
+            continueOnError: true,
+            resolve: { file: false, http: failingResolver },
+            ...(withMatcher ? { resolveExcludedPathMatcher: () => false } : {}),
+          },
         );
         helper.shouldNotGetCalled();
       } catch (err) {
         assert.instanceOf(err, JSONParserErrorGroup);
+        expect(err.errors).toHaveLength(3);
         expect(err.errors).to.containSubset([
-          { name: ResolverError.name, source: base, path: ["a"] },
-          { name: MissingPointerError.name, source: base, path: ["b"] },
+          { name: ResolverError.name, source, path: ["remote"] },
+          { name: MissingPointerError.name, source, path: ["local"] },
+          { name: UnmatchedResolverError.name, source, path: ["unmatched"] },
         ]);
       }
     });

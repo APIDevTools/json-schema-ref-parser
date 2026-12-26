@@ -1,4 +1,4 @@
-import { getHash, isFileSystemPath, stripHash, toFileSystemPath } from "./url.js";
+import { getHash, isFileSystemPath, safeDecodeURI, stripHash, toFileSystemPath } from "./url.js";
 import type $RefParser from "../index.js";
 import type { ParserOptions } from "../index.js";
 import type { JSONSchema } from "../index.js";
@@ -94,12 +94,7 @@ function formatSource(path: string) {
 
   // Keep URLs readable without changing separators or decoding reserved
   // characters such as %23 into fragment delimiters.
-  try {
-    return decodeURI(path);
-  } catch {
-    // A malformed escape must not mask the original parser errors.
-    return path;
-  }
+  return safeDecodeURI(path);
 }
 
 export class JSONParserErrorGroup<

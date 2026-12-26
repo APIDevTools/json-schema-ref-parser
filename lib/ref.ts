@@ -8,7 +8,7 @@ import type {
   ResolverError,
 } from "./util/errors.js";
 import { InvalidPointerError, isHandledError, normalizeError } from "./util/errors.js";
-import { safePointerToPath, stripHash, getHash } from "./util/url.js";
+import { safeDecodeURI, safePointerToPath, stripHash, getHash } from "./util/url.js";
 import type $Refs from "./refs.js";
 import type { ParserOptions } from "./options.js";
 import type { JSONSchema } from "./index.js";
@@ -209,7 +209,7 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
       }
 
       if (err instanceof InvalidPointerError) {
-        err.source = safelyDecodeURI(stripHash(pathFromRoot || friendlyPath || path));
+        err.source = safeDecodeURI(stripHash(pathFromRoot || friendlyPath || path));
       }
 
       this.addError(err);
@@ -386,14 +386,6 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
       // Completely replace the original reference with the resolved value
       return resolvedValue;
     }
-  }
-}
-
-function safelyDecodeURI(value: string): string {
-  try {
-    return decodeURI(value);
-  } catch {
-    return value;
   }
 }
 
