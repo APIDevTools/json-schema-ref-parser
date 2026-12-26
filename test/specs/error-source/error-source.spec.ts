@@ -88,3 +88,33 @@ describe("Report correct error source and path for", () => {
     }
   });
 });
+
+describe("continueOnError with a document URL containing a malformed percent escape", () => {
+  // `decodeURI` throws on a bare "%", which previously replaced the collected errors with a URIError.
+  const failingResolver = {
+    order: 1,
+    canRead: /^https?:/,
+    read() {
+      throw new Error("cannot read");
+    },
+  };
+
+  for (const base of ["http://example.com/100%/root.json", "http://example.com/a%zz/root.json"]) {
+    it(`collects errors for ${base}`, async () => {
+      try {
+        await new $RefParser().dereference(
+          base,
+          { a: { $ref: "missing.json" }, b: { $ref: "#/nope" } },
+          { continueOnError: true, resolve: { http: failingResolver } },
+        );
+        helper.shouldNotGetCalled();
+      } catch (err) {
+        assert.instanceOf(err, JSONParserErrorGroup);
+        expect(err.errors).to.containSubset([
+          { name: ResolverError.name, source: base, path: ["a"] },
+          { name: MissingPointerError.name, source: base, path: ["b"] },
+        ]);
+      }
+    });
+  }
+});

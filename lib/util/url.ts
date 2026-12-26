@@ -76,6 +76,15 @@ export function safeDecodeURIComponent(value: string): string {
   }
 }
 
+/** Like `decodeURI`, but returns the input unchanged when it contains a malformed escape such as a bare "%". */
+export function safeDecodeURI(value: string): string {
+  try {
+    return decodeURI(value);
+  } catch {
+    return value;
+  }
+}
+
 /** Escape a JSON Pointer token, including literal percent signs that would otherwise be URI-decoded. */
 export function encodePointerToken(token: string): string {
   return /[%~/]/.test(token) ? token.replace(/%/g, "%25").replace(/~/g, "~0").replace(/\//g, "~1") : token;

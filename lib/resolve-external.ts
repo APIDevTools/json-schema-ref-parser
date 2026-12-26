@@ -52,7 +52,7 @@ async function resolveExternal<S extends object = JSONSchema, O extends ParserOp
       throw new SyntaxError(`Unable to resolve $ref pointer "${path}"`);
     }
     const error = new UnmatchedResolverError(path);
-    error.source = decodeURI(url.stripHash(sourcePath));
+    error.source = url.safeDecodeURI(url.stripHash(sourcePath));
     error.path = url.safePointerToPath(url.getHash(sourcePath));
     parser.$refs._add(path).value = error;
   }
@@ -110,7 +110,7 @@ async function loadDocument<S extends object, O extends ParserOptions<S>>(
     }
 
     if ($refs._$refs[withoutHash]) {
-      err.source = decodeURI(url.stripHash(target.sourcePath));
+      err.source = url.safeDecodeURI(url.stripHash(target.sourcePath));
       err.path = url.safePointerToPath(url.getHash(target.sourcePath));
     }
 

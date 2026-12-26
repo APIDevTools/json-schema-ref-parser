@@ -334,7 +334,7 @@ async function loadExternalDocument<S extends object, O extends ParserOptions<S>
 
       if (context.$refs._$refs[withoutHash]) {
         markPhysicalExternalDocument(withoutHash, context);
-        error.source = decodeURI(url.stripHash(path));
+        error.source = url.safeDecodeURI(url.stripHash(path));
         error.path = url.safePointerToPath(url.getHash(path));
       }
       return false;
