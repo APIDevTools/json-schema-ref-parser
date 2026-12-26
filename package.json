@@ -55,7 +55,8 @@
   },
   "files": [
     "lib",
-    "dist"
+    "dist",
+    "SECURITY.md"
   ],
   "peerDependencies": {
     "@types/json-schema": "^7.0.15"
