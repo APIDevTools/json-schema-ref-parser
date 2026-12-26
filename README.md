@@ -133,6 +133,8 @@ Full API documentation is available [right here](https://apidevtools.com/json-sc
 
 ## Contributing
 
+Please [report suspected security vulnerabilities privately](SECURITY.md).
+
 I welcome any contributions, enhancements, and
 bug-fixes. [Open an issue](https://github.com/APIDevTools/json-schema-ref-parser/issues) on GitHub
 and [submit a pull request](https://github.com/APIDevTools/json-schema-ref-parser/pulls).
