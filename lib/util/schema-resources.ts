@@ -7,6 +7,16 @@ import type $Refs from "../refs.js";
 /** Legacy drafts ignore identifiers alongside $ref. Only draft-04 uses the unprefixed id keyword. */
 export type LegacyIdScope = false | "draft-04" | "draft-06" | "draft-07";
 
+// Relative identifiers can give a shared YAML node a different base on
+// every path. Bound the URI data retained for those additional visits.
+export function countSharedScope(chars: number, base: string, path: string) {
+  const total = chars + base.length + path.length;
+  if (total > 5_000_000) {
+    throw new RangeError("Too many distinct URI scopes for shared schema objects");
+  }
+  return total;
+}
+
 export function getSchemaBasePath(basePath: string, value: unknown, legacyId?: LegacyIdScope) {
   const schemaId = getSchemaId(value, legacyId);
   return schemaId ? url.resolve(basePath, schemaId) : basePath;
@@ -65,7 +75,8 @@ export function walkSchema(
   dynamicIdScope: boolean,
   onObject: (node: object, path: string, scopeBase: string, legacyId: LegacyIdScope, parentBase: string) => void,
 ) {
-  const seenByScope = new Map<string, Set<object>>();
+  const seen = new Map<object, string | Set<string>>();
+  let sharedScopeChars = 0;
   // A relative $id can change the scope on every turn around an object cycle.
   const parents = dynamicIdScope ? new Set<object>() : undefined;
 
@@ -76,15 +87,20 @@ export function walkSchema(
     const legacyId = dynamicIdScope && getSchemaIdMode(node, inheritedLegacyId);
     const scopeBase = dynamicIdScope ? getSchemaBasePath(parentBase, node, inheritedLegacyId) : parentBase;
     const scopeKey = dynamicIdScope ? `${legacyId}:${scopeBase}` : scopeBase;
-    let seen = seenByScope.get(scopeKey);
-    if (!seen) {
-      seen = new Set();
-      seenByScope.set(scopeKey, seen);
+    const previous = seen.get(node);
+    if (previous === undefined) {
+      seen.set(node, scopeKey);
+    } else {
+      if (previous === scopeKey || (typeof previous !== "string" && previous.has(scopeKey))) {
+        return;
+      }
+      sharedScopeChars = countSharedScope(sharedScopeChars, scopeBase, path);
+      if (typeof previous === "string") {
+        seen.set(node, new Set([previous, scopeKey]));
+      } else {
+        previous.add(scopeKey);
+      }
     }
-    if (seen.has(node)) {
-      return;
-    }
-    seen.add(node);
     parents?.add(node);
     onObject(node, path, scopeBase, legacyId, parentBase);
 

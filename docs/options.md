@@ -99,3 +99,11 @@ The `dereference` options control how JSON Schema $Ref Parser will dereference `
 | `onCircular`          | `(string) => void`                                                     | A function, called immediately after detecting a circular `$ref` with the circular `$ref` in question.                                                                                                                                                                                                                                                                                          |
 | `onDereference`       | `(string, JSONSchemaObjectType, JSONSchemaObjectType, string) => void` | A function, called immediately after dereferencing, with: the resolved JSON Schema value, the `$ref` being dereferenced, the object holding the dereferenced prop, the dereferenced prop name.                                                                                                                                                                                                  |
 | `preservedProperties` | `string[]`                                                             | An array of properties to preserve when dereferencing a `$ref` schema. Useful if you want to enforce non-standard dereferencing behavior like present in the OpenAPI 3.1 specification where `description` and `summary` properties are preserved when alongside a `$ref` pointer.                                                                                                              |
+
+### Reference expansion limits
+
+Set these options under `dereference`. Exceeding a limit throws a `RangeError`.
+
+- `maxDepth` defaults to 500. It limits nested traversal during dereferencing and reference chains during both dereferencing and bundling. Reusing an already resolved chain still counts its original hops.
+- `maxMergedProperties` defaults to 1,000,000. It limits how many properties a dereference operation copies when merging references with sibling keys.
+- `maxClonedProperties` defaults to 1,000,000. It applies when `cloneReferences: true` requests independent copies of reference targets. A shared object counts once within each copy. The total resets on the next dereference call.

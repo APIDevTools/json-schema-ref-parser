@@ -1,7 +1,8 @@
-import $Ref, { type ReferenceObject } from "./ref.js";
+import $Ref, { ResolutionContext, type ReferenceObject } from "./ref.js";
 import Pointer from "./pointer.js";
 import * as url from "./util/url.js";
 import {
+  countSharedScope,
   getSchemaBasePath,
   getSchemaId,
   getSchemaIdMode,
@@ -57,6 +58,7 @@ interface ImportedResource {
 }
 
 interface CrawlContext {
+  resolution: ResolutionContext;
   targetOrigin?: TargetOrigin;
   seen: Set<object>;
   isInRoot: (value: unknown) => boolean;
@@ -83,6 +85,7 @@ function bundle<S extends object = JSONSchema, O extends ParserOptions<S> = Pars
   const inventory: InventoryEntry[] = [];
   const embeddedResourcePaths = new Set([url.stripHash(root.path), url.stripHash(rootScopeBase)]);
   const context: CrawlContext = {
+    resolution: new ResolutionContext(options.dereference?.maxMergedProperties),
     seen: new Set(),
     isInRoot: createObjectLookup(parser.schema),
     mergedTargets: new Map(),
@@ -307,7 +310,7 @@ function inventory$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
   const root = $refs._getRoot();
   const rootReference =
     refFile === root.path || $refs._aliases[refFile]?.value === root.value ? url.getHash($refPath) : undefined;
-  const pointer = $refs._resolve($refPath, pathFromRoot, options);
+  const pointer = $refs._resolve($refPath, pathFromRoot, options, undefined, true, context.resolution);
   if (pointer === null) {
     return;
   }
@@ -1050,6 +1053,7 @@ function finalizeReferences(
   const trackPaths = dynamicIdScope || !!isExcludedPath;
   const parents = trackPaths ? new Set<object>() : undefined;
   const visited = dynamicIdScope && !isExcludedPath ? new Map<object, Set<string>>() : undefined;
+  let sharedScopeChars = 0;
 
   function visit(value: unknown, path: string, scopeBase: string, legacyId: LegacyIdScope, resource: Resource) {
     if (!isObject(value) || ArrayBuffer.isView(value)) {
@@ -1090,8 +1094,11 @@ function finalizeReferences(
     parents?.add(value);
     if (!resourceRoots.has(value)) {
       resourceRoots.set(value, resource.value);
-    } else if (resourceRoots.get(value) !== resource.value) {
-      resourceRoots.set(value, undefined);
+    } else {
+      sharedScopeChars = countSharedScope(sharedScopeChars, scopeBase, path);
+      if (resourceRoots.get(value) !== resource.value) {
+        resourceRoots.set(value, undefined);
+      }
     }
     if (trackedRefs.has(value) && $Ref.is$Ref(value)) {
       references.push({ value, resource });

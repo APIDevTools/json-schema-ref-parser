@@ -1,4 +1,4 @@
-import $Ref, { type ReferenceObject } from "./ref.js";
+import $Ref, { PropertyBudget, ResolutionContext, type ReferenceObject } from "./ref.js";
 import { isScalar, schemaObject } from "./util/object.js";
 import Pointer from "./pointer.js";
 import * as url from "./util/url.js";
@@ -37,6 +37,9 @@ interface Dereferenced {
 interface Traversal {
   processedObjects: Map<object, boolean>;
   cache: Map<string, Dereferenced & { relocated: boolean }>;
+  extended?: WeakMap<ReferenceObject, { path: string; scopeBase: string; target: string; result: Dereferenced }>;
+  resolution: ResolutionContext;
+  clones: PropertyBudget;
   pending?: Replacement[];
 }
 
@@ -57,12 +60,15 @@ function dereference<S extends object = JSONSchema, O extends ParserOptions<S> =
   const derefOptions = options.dereference ?? {};
   // A clone's exclusions depend on its location. Keep the original graph intact
   // for pointer lookups until every occurrence has been evaluated.
-  const traversal: Traversal = { processedObjects: new Map(), cache: new Map() };
-  if (
-    derefOptions.cloneReferences &&
-    derefOptions.excludedPathMatcher &&
-    derefOptions.excludedPathMatcher !== defaultDereferenceExcludedPathMatcher
-  ) {
+  const traversal: Traversal = {
+    processedObjects: new Map(),
+    cache: new Map(),
+    resolution: new ResolutionContext(derefOptions.maxMergedProperties),
+    clones: new PropertyBudget("maxClonedProperties", derefOptions.maxClonedProperties),
+  };
+  if (!derefOptions.excludedPathMatcher || derefOptions.excludedPathMatcher === defaultDereferenceExcludedPathMatcher) {
+    traversal.extended = new WeakMap();
+  } else if (derefOptions.cloneReferences) {
     traversal.pending = [];
   }
   const dereferenced = crawl<S, O>(
@@ -139,7 +145,9 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
   }
   const isExcludedPath = derefOptions.excludedPathMatcher || (() => false);
 
-  if (derefOptions.circular === "ignore" || !processedObjects.has(obj)) {
+  // Ignored cycles may depend on the current ancestry. Completed acyclic
+  // subgraphs can be shared even in this mode.
+  if (!processedObjects.has(obj) || (derefOptions.circular === "ignore" && processedObjects.get(obj))) {
     if (!ArrayBuffer.isView(obj) && !isExcludedPath(pathFromRoot, obj)) {
       parents.add(obj);
       processedObjects.set(obj, false);
@@ -214,7 +222,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
                   rememberScalarSource(options, obj, key, value);
                 }
                 if (derefOptions.cloneReferences && !circular && isObject(assignedValue)) {
-                  assignedValue = structuredClone(assignedValue);
+                  assignedValue = cloneWithReplacements(assignedValue, [], derefOptions, traversal.clones);
                 }
                 replaceReference(obj, key, assignedValue, derefOptions);
               }
@@ -293,10 +301,17 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
   const $refPath = url.resolve(resolutionBase, $ref.$ref);
 
   const cache = traversal.cache.get($refPath);
+  const extended = $Ref.isExtended$Ref($ref);
+  // Different references to one URI can have different siblings. Only reuse
+  // the same authored reference at the same physical location and URI scope.
+  const prior = extended && traversal.extended?.get($ref);
+  if (prior && prior.path === path && prior.scopeBase === scopeBase && prior.target === $refPath) {
+    return prior.result;
+  }
 
   // Extended references must merge and crawl their own siblings even when the cached target is
   // circular. Returning the cached target directly would silently discard those properties.
-  if (cache && !$Ref.isExtended$Ref($ref)) {
+  if (cache && !extended) {
     if (!cache.circular) {
       return cache;
     }
@@ -308,7 +323,7 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
     }
   }
 
-  const pointer = $refs._resolve($refPath, path, options);
+  const pointer = $refs._resolve($refPath, path, options, undefined, true, traversal.resolution);
 
   if (pointer === null) {
     return {
@@ -325,9 +340,9 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
   }
 
   // Dereference the JSON reference
-  let dereferencedValue = $Ref.dereference($ref, pointer.value, options);
+  let dereferencedValue = $Ref.dereference($ref, pointer.value, options, traversal.resolution.merges);
   const targetLocation = pointer.location;
-  const dereferencedLocation = $Ref.isExtended$Ref($ref)
+  const dereferencedLocation = extended
     ? locateMergedValue($refs, dereferencedValue, targetLocation, location, options.dereference?.mergeKeys ?? true)
     : targetLocation;
 
@@ -336,7 +351,7 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
     // Pointer resolution has already applied every $id scope along the resolved path. Re-applying
     // the resolved value's $id here would duplicate relative folder-changing identifiers.
     const occurrence: Traversal = traversal.pending
-      ? { processedObjects: new Map(), cache: traversal.cache, pending: [] }
+      ? { ...traversal, processedObjects: new Map(), pending: [] }
       : traversal;
     const dereferenced = crawl(
       dereferencedValue,
@@ -357,7 +372,12 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
     dereferencedValue = dereferenced.value;
     if (occurrence.pending && traversal.pending) {
       if (!circular) {
-        dereferencedValue = cloneWithReplacements(dereferencedValue, occurrence.pending, options.dereference ?? {});
+        dereferencedValue = cloneWithReplacements(
+          dereferencedValue,
+          occurrence.pending,
+          options.dereference ?? {},
+          traversal.clones,
+        );
       } else if (options.dereference?.circular !== "ignore") {
         // Back-edges must refer to the original object, not a copy.
         for (const change of occurrence.pending) {
@@ -398,7 +418,9 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
 
   // A relocated circular marker has no traversed children, so its identity
   // can be shared even when other replacements depend on their paths.
-  if ((!traversal.pending || relocated) && !$Ref.isExtended$Ref($ref)) {
+  if (extended && !circular) {
+    traversal.extended?.set($ref, { path, scopeBase, target: $refPath, result: dereferencedObject });
+  } else if (!extended && (!traversal.pending || relocated)) {
     traversal.cache.set($refPath, dereferencedObject);
   }
 
@@ -410,11 +432,37 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
  * identity within a single call, so each parent points into the new target,
  * even for arrays and shared objects. No source object is modified.
  */
-function cloneWithReplacements(value: unknown, changes: Replacement[], options: DeepPartial<DereferenceOptions>) {
+function cloneWithReplacements(
+  value: unknown,
+  changes: Replacement[],
+  options: DeepPartial<DereferenceOptions>,
+  budget: PropertyBudget,
+) {
+  // Charge the graph before allocating it. structuredClone copies a shared
+  // object only once per call. Inspect data properties without invoking getters.
+  const parents = changes.map((change) => change.parent);
+  const objects = new Set(parents);
+  if (isObject(value)) {
+    objects.add(value);
+  }
+  for (const node of objects) {
+    if (ArrayBuffer.isView(node)) {
+      continue;
+    }
+    const keys = Object.keys(node);
+    budget.add(keys.length);
+    for (const key of keys) {
+      const child: unknown = Object.getOwnPropertyDescriptor(node, key)?.value;
+      if (isObject(child)) {
+        objects.add(child);
+      }
+    }
+  }
+
   if (!changes.length) {
     return isObject(value) ? structuredClone(value) : value;
   }
-  const copy = structuredClone({ value, parents: changes.map((change) => change.parent) });
+  const copy = structuredClone({ value, parents });
   for (const [index, change] of changes.entries()) {
     replaceReference(copy.parents[index], change.key, change.value, options);
   }

@@ -11,6 +11,7 @@ const jsonPointerTilde = /~0/g;
 import { isWindows } from "./is-windows.js";
 
 const isAbsoluteWin32Path = /^[a-zA-Z]:[\\/]/;
+const relativeOrigin = "https://relative.invalid";
 
 // RegExp patterns to URL-encode special characters in local filesystem paths
 const urlEncodePatterns: [RegExp, string][] = [
@@ -38,16 +39,26 @@ export const parse = (u: string | URL) => new URL(u);
  * @returns
  */
 export function resolve(from: string, to: string) {
-  // we use a non-existent URL to check if its a relative URL
-  const fromUrl = new URL(normalizePathSeparators(from), "https://aaa.nonexistanturl.com");
-  const resolvedUrl = new URL(normalizePathSeparators(to), fromUrl);
-  const endSpaces = to.match(/(\s*)$/)?.[1] || "";
-  if (resolvedUrl.hostname === "aaa.nonexistanturl.com") {
-    // `from` is a relative URL.
+  const base = normalizePathSeparators(from);
+  const reference = normalizePathSeparators(to);
+  const resolvedUrl = new URL(reference, new URL(base, relativeOrigin));
+  const endSpaces = to.slice(to.trimEnd().length);
+  // Strip only an inherited origin. An explicit URL can name any host,
+  // including the one used to resolve local paths.
+  if (resolvedUrl.origin === relativeOrigin && !hasSchemeOrAuthority(base) && !hasSchemeOrAuthority(reference)) {
     const { pathname, search, hash } = resolvedUrl;
     return pathname + search + hash + endSpaces;
   }
   return resolvedUrl.toString() + endSpaces;
+}
+
+function hasSchemeOrAuthority(value: string) {
+  // Match URL's preprocessing of leading controls and embedded tabs/newlines.
+  let start = 0;
+  while (value.charCodeAt(start) <= 0x20) {
+    start++;
+  }
+  return /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(value.slice(start).replace(/[\t\n\r]/g, ""));
 }
 
 function normalizePathSeparators(value: string): string {
@@ -523,21 +534,29 @@ function isUnsafeIPv6Address(groups: number[]): boolean {
     return true;
   }
 
-  const mappedIPv4 = getMappedIPv4Address(groups);
-
-  return mappedIPv4 ? isUnsafeIPv4Address(mappedIPv4) : false;
-}
-
-function getMappedIPv4Address(groups: number[]): number[] | undefined {
-  const firstFiveGroupsAreZero = groups.slice(0, 5).every((group) => group === 0);
-  const firstSixGroupsAreZero = firstFiveGroupsAreZero && groups[5] === 0;
-  const isIPv4Mapped = firstFiveGroupsAreZero && groups[5] === 0xffff;
-
-  if (!firstSixGroupsAreZero && !isIPv4Mapped) {
-    return undefined;
+  const [a, b, c, d, e, f, g, h] = groups;
+  // Local-use translation prefixes can use different IPv4 layouts (RFC 8215).
+  if ((a === 0x64 && b === 0xff9b && c === 1) || (a === 0x100 && b === 0 && c === 0 && d === 0)) {
+    return true;
   }
 
-  return [Math.floor(groups[6] / 256), groups[6] % 256, Math.floor(groups[7] / 256), groups[7] % 256];
+  if (a === 0x2002) {
+    return isUnsafeEmbeddedIPv4(b, c); // 6to4
+  }
+  if (a === 0x2001 && b === 0) {
+    // Teredo encodes the server directly and complements the client address.
+    return isUnsafeEmbeddedIPv4(c, d) || isUnsafeEmbeddedIPv4(g ^ 0xffff, h ^ 0xffff);
+  }
+
+  const isNat64 = a === 0x64 && b === 0xff9b && c === 0 && d === 0 && e === 0 && f === 0;
+  const zeroPrefix = a === 0 && b === 0 && c === 0 && d === 0;
+  const isCompatibleOrMapped = zeroPrefix && e === 0 && (f === 0 || f === 0xffff);
+  const isTranslated = zeroPrefix && e === 0xffff && f === 0;
+  return (isNat64 || isCompatibleOrMapped || isTranslated) && isUnsafeEmbeddedIPv4(g, h);
+}
+
+function isUnsafeEmbeddedIPv4(high: number, low: number) {
+  return isUnsafeIPv4Address([high >>> 8, high & 0xff, low >>> 8, low & 0xff]);
 }
 
 function containsUnsafeHostname(value: string): boolean {

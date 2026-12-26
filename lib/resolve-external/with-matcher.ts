@@ -1,11 +1,11 @@
 import $Ref, { type ReferenceObject } from "../ref.js";
 import { isObject } from "../util/object.js";
-import Pointer, { hasOwnToken } from "../pointer.js";
+import Pointer, { hasOwnToken, slashKeys } from "../pointer.js";
 import parse from "../parse.js";
 import { resolveReferencePath } from "./reference-path.js";
 import * as url from "../util/url.js";
 import { isHandledError } from "../util/errors.js";
-import { getSchemaBasePath, getSchemaIdMode, type LegacyIdScope } from "../util/schema-resources.js";
+import { countSharedScope, getSchemaBasePath, getSchemaIdMode, type LegacyIdScope } from "../util/schema-resources.js";
 import type $Refs from "../refs.js";
 import type { ExcludedPathMatcher, ParserOptions } from "../options.js";
 import type $RefParser from "../index.js";
@@ -61,6 +61,8 @@ interface ResolveContext<S extends object, O extends ParserOptions<S>> {
   excludedPaths: Set<string>;
   unmatched: Map<string, string>;
   deferred: Map<string, DeferredOccurrence[]>;
+  visited: WeakSet<object>;
+  sharedScopeChars: number;
 }
 
 interface DeferredOccurrence {
@@ -90,6 +92,8 @@ export default async function resolveExternalWithMatcher<S extends object, O ext
     excludedPaths: new Set(),
     unmatched,
     deferred: new Map(),
+    visited: new WeakSet(),
+    sharedScopeChars: 0,
   };
 
   await crawlOccurrence(
@@ -107,6 +111,21 @@ export default async function resolveExternalWithMatcher<S extends object, O ext
     context,
   );
   await completeExternalDocumentInventory(context);
+}
+
+// Path-sensitive matchers must see each occurrence. Bound repeated visits
+// without suppressing a decision at a different logical path.
+function visitOccurrence<S extends object, O extends ParserOptions<S>>(
+  context: ResolveContext<S, O>,
+  value: object,
+  scopeBase: string,
+  path: string,
+) {
+  if (context.visited.has(value)) {
+    context.sharedScopeChars = countSharedScope(context.sharedScopeChars, scopeBase, path);
+  } else {
+    context.visited.add(value);
+  }
 }
 
 /** Match newly registered resources at their logical paths before scanning unmounted siblings. */
@@ -163,6 +182,7 @@ async function crawlOccurrence<S extends object, O extends ParserOptions<S>>(
   }
   const value = occurrence.value;
   ensureLocationMetadata(occurrence);
+  visitOccurrence(context, value, occurrence.scopeBase, pathFromRoot);
 
   const nextActiveObjects: ObjectChain = { value, ...(activeObjects ? { parent: activeObjects } : {}) };
   if ($Ref.isAllowed$Ref(value, context.options)) {
@@ -361,6 +381,8 @@ async function completeExternalDocumentInventory<S extends object, O extends Par
   context: ResolveContext<S, O>,
 ) {
   const rootPath = url.stripHash(context.$refs._getRoot().path);
+  // The inventory is a separate traversal of the physical documents.
+  context.visited = new WeakSet();
   const documents = context.externalDocuments.values();
   while (true) {
     if (context.deferred.size) {
@@ -415,6 +437,7 @@ async function crawlPhysicalOccurrence<S extends object, O extends ParserOptions
     return;
   }
 
+  visitOccurrence(context, value, scopeBase, path);
   const nextActiveObjects: ObjectChain = {
     value,
     ...(activeObjects ? { parent: activeObjects } : {}),
@@ -564,9 +587,8 @@ async function selectTarget<S extends object, O extends ParserOptions<S>>(
     let child = locateChild(current, token);
     if (!child || child.value === undefined || (child.value === null && index === tokens.length - 1)) {
       child = undefined;
-      for (let end = tokens.length - 1; end > index; end--) {
-        const joinedToken = tokens.slice(index, end + 1).join("/");
-        const joinedChild = locateChild(current, joinedToken);
+      for (const { key, end } of slashKeys(current.value, tokens, index)) {
+        const joinedChild = locateChild(current, key);
         if (joinedChild?.value !== undefined) {
           child = joinedChild;
           index = end;

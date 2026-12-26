@@ -1,6 +1,6 @@
 import type { ParserOptions } from "./options.js";
 
-import $Ref from "./ref.js";
+import $Ref, { type ResolutionContext } from "./ref.js";
 import * as url from "./util/url.js";
 import { JSONParserError, InvalidPointerError, MissingPointerError, isHandledError } from "./util/errors.js";
 import { getSchemaBasePath, getSchemaIdMode, type LegacyIdScope } from "./util/schema-resources.js";
@@ -81,7 +81,12 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
    */
   indirections: number;
 
-  constructor($ref: $Ref<S, O>, path: string, friendlyPath?: string) {
+  constructor(
+    $ref: $Ref<S, O>,
+    path: string,
+    friendlyPath?: string,
+    readonly context?: ResolutionContext,
+  ) {
     this.$ref = $ref;
 
     this.path = path;
@@ -167,19 +172,13 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
         parent[token] === undefined ||
         (parent[token] === null && i === tokens.length - 1)
       ) {
-        // one final case is if the entry itself includes slashes, and was parsed out as a token - we can join the remaining tokens and try again
-        let didFindSubstringSlashMatch = false;
-        for (let j = tokens.length - 1; j > i; j--) {
-          const joinedToken = tokens.slice(i, j + 1).join("/");
-          if (hasOwnToken(parent, joinedToken) && parent[joinedToken] !== undefined) {
-            this.value = parent[joinedToken];
-            this.setLocation(locateChild(this.$ref.$refs, this.location, joinedToken, this.value));
-            i = j;
-            didFindSubstringSlashMatch = true;
-            break;
-          }
-        }
-        if (didFindSubstringSlashMatch) {
+        const match = slashKeys(parent, tokens, i).find(
+          ({ key }) => hasOwnToken(parent, key) && parent[key] !== undefined,
+        );
+        if (match && hasOwnToken(parent, match.key)) {
+          this.value = parent[match.key];
+          this.setLocation(locateChild(this.$ref.$refs, this.location, match.key, this.value));
+          i = match.end;
           this.chainCircular = wasChainCircular;
           continue;
         }
@@ -405,6 +404,11 @@ function resolveIf$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
   let pathChanged = false;
   let currentPathFromRoot = pathFromRoot;
   const addedPaths: string[] = [];
+  // Only compress whole, top-level reference chains. A lookup inside another
+  // pointer must still check every hop against that pointer's active paths.
+  const startPath = pointer.path;
+  let chain =
+    nextToken === undefined && visitedRefPaths.size === 0 && pointer.indirections === 0 ? pointer.context : undefined;
 
   try {
     // Pure reference chains can be followed iteratively. Extended refs still use
@@ -446,15 +450,30 @@ function resolveIf$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
         );
       }
 
+      // Re-read the destination in its original URI scope. Keeping only paths
+      // avoids sharing a merged value or a clone between occurrences.
+      const shortcut = extended ? undefined : chain?.getShortcut(parentPath, $refPath, maxDepth - visitedRefPaths.size);
+      const target = shortcut?.path ?? $refPath;
       visitedRefPaths.add($refPath);
       addedPaths.push($refPath);
 
-      const resolved = pointer.$ref.$refs._resolve($refPath, parentPath, options, visitedRefPaths, extended);
+      const resolved = pointer.$ref.$refs._resolve(
+        target,
+        parentPath,
+        options,
+        visitedRefPaths,
+        extended,
+        pointer.context,
+      );
       if (resolved === null) {
         return pathChanged;
       }
 
-      pointer.indirections += resolved.indirections + 1;
+      if (resolved.indirections || resolved.path !== target) {
+        // Traversing a reference partway through a JSON Pointer is path-dependent.
+        chain = undefined;
+      }
+      pointer.indirections += resolved.indirections + (shortcut?.indirections ?? 1);
       pointer.chainCircular ||= resolved.circular || resolved.chainCircular;
 
       if (extended) {
@@ -472,7 +491,7 @@ function resolveIf$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
         ) {
           return pathChanged;
         }
-        pointer.value = $Ref.dereference(sourceValue, resolved.value, options);
+        pointer.value = $Ref.dereference(sourceValue, resolved.value, options, pointer.context?.merges);
         pointer.setLocation(
           locateMergedValue(
             pointer.$ref.$refs,
@@ -497,6 +516,11 @@ function resolveIf$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
       }
     }
 
+    // Every successful pure hop has the same destination. Keep the original
+    // distance for both depth checks and bundle ordering.
+    if (chain && !pointer.chainCircular && !pointer.circular && !$Ref.is$Ref(pointer.value)) {
+      chain.rememberChain(startPath, addedPaths, pointer.path, pointer.indirections);
+    }
     return pathChanged;
   } finally {
     for (const path of addedPaths) {
@@ -513,6 +537,35 @@ function isArrayIndex(token: string) {
 
 export function hasOwnToken(value: object, token: string): value is Record<string, unknown> {
   return Object.hasOwn(value, token) && (!Array.isArray(value) || isArrayIndex(token));
+}
+
+/**
+ * Legacy pointers can leave slashes in property names unescaped. Match existing
+ * keys against whole tokens instead of building every prefix of a missing path.
+ * Test the longest matches first so shorter getters remain untouched.
+ */
+export function slashKeys(parent: unknown, tokens: string[], start: number) {
+  const matches: { key: string; end: number }[] = [];
+  if (start + 1 >= tokens.length || Array.isArray(parent) || (!isObject(parent) && typeof parent !== "function")) {
+    return matches;
+  }
+  for (const key of Object.getOwnPropertyNames(parent)) {
+    if (!key.includes("/")) {
+      continue;
+    }
+    let offset = 0;
+    for (let end = start; end < tokens.length && key.startsWith(tokens[end], offset); end++) {
+      offset += tokens[end].length;
+      if (offset === key.length && end > start) {
+        matches.push({ key, end });
+        break;
+      }
+      if (key[offset++] !== "/") {
+        break;
+      }
+    }
+  }
+  return matches.sort((a, b) => b.end - a.end);
 }
 
 /**
