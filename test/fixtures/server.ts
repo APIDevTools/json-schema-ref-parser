@@ -3,13 +3,11 @@ console.log(`
 Setting up vitest in browser env...
 
 `);
-import { dirname, join } from "path";
 import http from "http";
 import fs from "fs";
 import path from "path";
 
-const __dirname = dirname(__filename);
-const root = path.join(__dirname, "..", "..");
+const root = path.join(import.meta.dirname, "..", "..");
 const serverPort = Number(process.env.TEST_HTTP_PORT) || 3000;
 const setup = async () => {
   const server = http
@@ -39,17 +37,10 @@ const setup = async () => {
           break;
       }
 
-      fs.readFile(join(root, filePath), function (error, content) {
+      fs.readFile(path.join(root, filePath), function (error, content) {
         if (error) {
-          if (error.code == "ENOENT") {
-            response.writeHead(404);
-            response.end("Sorry, check with the site admin for error: " + error.code + " ..\n");
-            response.end();
-          } else {
-            response.writeHead(500);
-            response.end("Sorry, check with the site admin for error: " + error.code + " ..\n");
-            response.end();
-          }
+          response.writeHead(error.code === "ENOENT" ? 404 : 500);
+          response.end("Sorry, check with the site admin for error: " + error.code + " ..\n");
         } else {
           response.writeHead(200, { "Content-Type": contentType });
           response.end(content, "utf-8");
@@ -59,10 +50,7 @@ const setup = async () => {
     .listen(serverPort);
 
   return () => {
-    // teardown
-    if (server) {
-      server.close();
-    }
+    server.close();
   };
 };
 

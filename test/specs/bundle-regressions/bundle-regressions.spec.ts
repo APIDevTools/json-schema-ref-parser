@@ -7,6 +7,29 @@ describe("bundle regressions", () => {
     vi.restoreAllMocks();
   });
 
+  it("visits a shared parent once while bundling each slot that holds the same reference", async () => {
+    const link = { $ref: "value.json" };
+    const shared: { link: typeof link; self?: object } = { link };
+    shared.self = shared;
+    const schema = { a: shared, b: shared, c: link };
+    const keys: string[] = [];
+
+    const bundled = await $RefParser.bundle<{ a: typeof shared; b: typeof shared; c: { type: string } }>(
+      "mem://host/root.json",
+      schema,
+      {
+        resolve: { memory: { canRead: /^mem:/, read: { type: "string" } } },
+        bundle: { onBundle: (_ref, _value, _parent, key) => keys.push(key) },
+      },
+    );
+
+    expect(keys).toEqual(["link", "c"]);
+    expect(bundled.a).toBe(bundled.b);
+    expect(bundled.a.self).toBe(bundled.a);
+    expect(bundled.a.link).toEqual({ $ref: "#/c" });
+    expect(bundled.c).toEqual({ type: "string" });
+  });
+
   it("rewrites a self-referencing imported root without creating a null key", async () => {
     const bundled = await $RefParser.bundle(
       "mem://host/root",

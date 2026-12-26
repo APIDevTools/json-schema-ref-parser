@@ -12,10 +12,15 @@ function normalizePathForAssertion(entry: string) {
 }
 
 describe.skipIf(isBrowser)("Special-character file paths", () => {
-  // Adapted replacement for the repo's previously ignored filename regression, using
-  // a cross-platform-safe subset of special characters.
   const item = { type: "object", properties: { name: { type: "string" } } };
   const schemaPath = path.rel("test/specs/special-characters-files/dir with [brackets] & spaces/root schema.yaml");
+
+  it("preserves the original reference when parsing", async () => {
+    expect(await $RefParser.parse(schemaPath)).toEqual({
+      type: "object",
+      properties: { item: { $ref: "./defs [value] %.json#/definitions/value" } },
+    });
+  });
 
   it("should resolve external refs from filenames with spaces and special characters", async () => {
     const parser = new $RefParser();
@@ -36,5 +41,9 @@ describe.skipIf(isBrowser)("Special-character file paths", () => {
 
     expect(schema.properties.item).toEqual(item);
     expect(parser.$refs.circular).toBe(false);
+  });
+
+  it("bundles the external file into the root document", async () => {
+    expect(await $RefParser.bundle(schemaPath)).toEqual({ type: "object", properties: { item } });
   });
 });

@@ -48,7 +48,7 @@ export function getCallback<Result, O>(args: OperationArguments<O, Callback<Resu
  * Normalizes the given arguments, accounting for optional args.
  * Operations that delegate to parse can defer cloning until that call.
  */
-export function normalizeArgs<
+export default function normalizeArgs<
   S extends object = JSONSchema,
   O extends ParserOptions<S> = ParserOptions<S>,
   Result = S | boolean | null,
@@ -83,5 +83,3 @@ export function normalizeArgs<
 
   return { path, schema, options, callback };
 }
-
-export default normalizeArgs;

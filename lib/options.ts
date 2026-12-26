@@ -378,4 +378,3 @@ function isMergeable(val: unknown): val is Record<string, unknown> {
     !(typeof Headers !== "undefined" && val instanceof Headers)
   );
 }
-export default $RefParserOptions;

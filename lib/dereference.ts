@@ -2,7 +2,7 @@ import $Ref, { PropertyBudget, ResolutionContext, type ReferenceObject } from ".
 import { isScalar, schemaObject } from "./util/object.js";
 import Pointer from "./pointer.js";
 import * as url from "./util/url.js";
-import { getSchemaBasePath, type LegacyIdScope } from "./util/schema-resources.js";
+import { getSchemaBasePath } from "./util/schema-resources.js";
 import type $Refs from "./refs.js";
 import {
   defaultDereferenceExcludedPathMatcher,
@@ -72,11 +72,13 @@ function dereference<S extends object = JSONSchema, O extends ParserOptions<S> =
     traversal.pending = [];
   }
   const dereferenced = crawl<S, O>(
-    parser.schema,
-    root.path,
-    rootScopeBase,
-    root.dynamicIdScope,
-    root.legacyIdScope,
+    getReferenceLocation(parser.$refs, parser.schema) ?? {
+      value: parser.schema,
+      path: root.path,
+      scopeBase: rootScopeBase,
+      dynamicIdScope: root.dynamicIdScope,
+      legacyIdScope: root.legacyIdScope,
+    },
     "#",
     new Set(),
     traversal,
@@ -97,9 +99,8 @@ function dereference<S extends object = JSONSchema, O extends ParserOptions<S> =
 /**
  * Recursively crawls the given value, and dereferences any JSON references.
  *
- * @param obj - The value to crawl. If it's not an object or array, it will be ignored.
- * @param path - The full path of `obj`, possibly with a JSON Pointer in the hash
- * @param pathFromRoot - The path of `obj` from the schema root
+ * @param currentLocation - The value, its source path, and its URI scope
+ * @param pathFromRoot - The path of this occurrence from the schema root
  * @param parents - The objects on the current traversal path
  * @param traversal - Visited objects and either shared results or pending path-specific replacements
  * @param $refs
@@ -109,11 +110,7 @@ function dereference<S extends object = JSONSchema, O extends ParserOptions<S> =
  * @returns
  */
 function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-  obj: unknown,
-  path: string,
-  scopeBase: string,
-  dynamicIdScope: boolean,
-  legacyIdScope: LegacyIdScope,
+  currentLocation: ReferenceLocation,
   pathFromRoot: string,
   parents: Set<object>,
   traversal: Traversal,
@@ -121,8 +118,8 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
   options: O,
   startTime: number,
   depth: number,
-  location?: ReferenceLocation,
 ): Dereferenced {
+  const { value: obj, path } = currentLocation;
   const { processedObjects, pending } = traversal;
   const result: Dereferenced = {
     value: obj,
@@ -143,7 +140,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
   if (!isObject(obj)) {
     return result;
   }
-  const isExcludedPath = derefOptions.excludedPathMatcher || (() => false);
+  const isExcludedPath = derefOptions.excludedPathMatcher || defaultDereferenceExcludedPathMatcher;
 
   // Ignored cycles may depend on the current ancestry. Completed acyclic
   // subgraphs can be shared even in this mode.
@@ -151,21 +148,11 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
     if (!ArrayBuffer.isView(obj) && !isExcludedPath(pathFromRoot, obj)) {
       parents.add(obj);
       processedObjects.set(obj, false);
-      const currentLocation = location ||
-        getReferenceLocation($refs, obj) || {
-          value: obj,
-          path,
-          scopeBase,
-          dynamicIdScope,
-          legacyIdScope,
-        };
 
       if ($Ref.isAllowed$Ref(obj, options)) {
         const dereferenced = dereference$Ref(
           obj,
-          currentLocation.path,
-          currentLocation.scopeBase,
-          currentLocation.dynamicIdScope,
+          currentLocation,
           pathFromRoot,
           parents,
           traversal,
@@ -173,7 +160,6 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
           options,
           startTime,
           depth,
-          currentLocation,
         );
         result.circular = dereferenced.circular;
         result.value = dereferenced.value;
@@ -199,9 +185,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
           if ($Ref.isAllowed$Ref(value, options)) {
             const dereferenced = dereference$Ref(
               value,
-              childLocation.path,
-              childLocation.scopeBase,
-              childLocation.dynamicIdScope,
+              childLocation,
               keyPathFromRoot,
               parents,
               traversal,
@@ -209,7 +193,6 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
               options,
               startTime,
               depth,
-              childLocation,
             );
             circular = dereferenced.circular;
             // Avoid pointless mutations; breaks frozen objects to no profit
@@ -230,11 +213,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
           } else {
             if (!isObject(value) || !parents.has(value)) {
               const dereferenced = crawl(
-                value,
-                childLocation.path,
-                childLocation.scopeBase,
-                childLocation.dynamicIdScope,
-                childLocation.legacyIdScope,
+                childLocation,
                 keyPathFromRoot,
                 parents,
                 traversal,
@@ -242,7 +221,6 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
                 options,
                 startTime,
                 depth + 1,
-                childLocation,
               );
               circular = dereferenced.circular;
               // Avoid pointless mutations; breaks frozen objects to no profit
@@ -273,7 +251,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
  * Dereferences the given JSON Reference, and then crawls the resulting value.
  *
  * @param $ref - The JSON Reference to resolve
- * @param path - The full path of `$ref`, possibly with a JSON Pointer in the hash
+ * @param location - The source path and URI scope of `$ref`
  * @param pathFromRoot - The path of `$ref` from the schema root
  * @param parents - The objects on the current traversal path
  * @param traversal - Visited objects and either shared results or pending path-specific replacements
@@ -283,9 +261,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
  */
 function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
   $ref: ReferenceObject,
-  path: string,
-  scopeBase: string,
-  dynamicIdScope: boolean,
+  location: ReferenceLocation,
   pathFromRoot: string,
   parents: Set<object>,
   traversal: Traversal,
@@ -293,10 +269,10 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
   options: O,
   startTime: number,
   depth: number,
-  location: ReferenceLocation,
 ): Dereferenced {
+  const { path, scopeBase, dynamicIdScope } = location;
   const isExternalRef = $Ref.isExternal$Ref($ref);
-  const shouldResolveOnCwd = isExternalRef && options?.dereference?.externalReferenceResolution === "root";
+  const shouldResolveOnCwd = isExternalRef && options.dereference?.externalReferenceResolution === "root";
   const resolutionBase = shouldResolveOnCwd ? url.cwd() : dynamicIdScope ? scopeBase : path;
   const $refPath = url.resolve(resolutionBase, $ref.$ref);
 
@@ -354,11 +330,7 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
       ? { ...traversal, processedObjects: new Map(), pending: [] }
       : traversal;
     const dereferenced = crawl(
-      dereferencedValue,
-      dereferencedLocation.path,
-      dereferencedLocation.scopeBase,
-      dereferencedLocation.dynamicIdScope,
-      dereferencedLocation.legacyIdScope,
+      dereferencedLocation,
       pathFromRoot,
       parents,
       occurrence,
@@ -366,7 +338,6 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
       options,
       startTime,
       depth + 1,
-      dereferencedLocation,
     );
     circular = dereferenced.circular;
     dereferencedValue = dereferenced.value;
@@ -501,10 +472,8 @@ function checkDereferenceTimeout<S extends object = JSONSchema, O extends Parser
   startTime: number,
   options: O,
 ): void {
-  if (options && options.timeoutMs) {
-    if (Date.now() - startTime > options.timeoutMs) {
-      throw new TimeoutError(options.timeoutMs);
-    }
+  if (options.timeoutMs && Date.now() - startTime > options.timeoutMs) {
+    throw new TimeoutError(options.timeoutMs);
   }
 }
 

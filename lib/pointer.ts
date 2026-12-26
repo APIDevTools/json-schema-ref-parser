@@ -15,8 +15,6 @@ import {
 import type { JSONSchema } from "./index.js";
 import type { JSONValue } from "./types/index.js";
 
-export const nullSymbol = Symbol("null");
-
 const escapedSlash = /~1/g;
 const escapedTilde = /~0/g;
 const unsafeSetTokens = new Set(["__proto__", "constructor", "prototype"]);
@@ -167,11 +165,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
         throw new MissingPointerError(token, safelyDecodeURI(this.originalPath), targetRef, targetFound, parentPath);
       }
 
-      if (
-        !hasOwnToken(parent, token) ||
-        parent[token] === undefined ||
-        (parent[token] === null && i === tokens.length - 1)
-      ) {
+      if (!hasOwnToken(parent, token) || parent[token] === undefined) {
         const match = slashKeys(parent, tokens, i).find(
           ({ key }) => hasOwnToken(parent, key) && parent[key] !== undefined,
         );
@@ -179,18 +173,6 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
           this.value = parent[match.key];
           this.setLocation(locateChild(this.$ref.$refs, this.location, match.key, this.value));
           i = match.end;
-          this.chainCircular = wasChainCircular;
-          continue;
-        }
-
-        // If the token we're looking for ended up not containing any slashes but is
-        // actually instead pointing to an existing `null` value then we should use that
-        // `null` value.
-        if (hasOwnToken(parent, token) && parent[token] === null) {
-          // We use a `null` symbol for internal tracking to differentiate between a general `null`
-          // value and our expected `null` value.
-          this.value = nullSymbol;
-          this.setLocation(locateChild(this.$ref.$refs, this.location, token, null));
           this.chainCircular = wasChainCircular;
           continue;
         }

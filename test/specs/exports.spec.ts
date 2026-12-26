@@ -1,7 +1,6 @@
-import { describe, it } from "vitest";
-import defaultExport from "../../lib/index.js";
-import { default as namedDefaultExport } from "../../lib/index.js";
-import {
+import { describe, expect, it } from "vitest";
+import defaultExport, {
+  $RefParser,
   JSONParserError,
   InvalidPointerError,
   MissingPointerError,
@@ -10,8 +9,6 @@ import {
   UnmatchedParserError,
   UnmatchedResolverError,
 } from "../../lib/index.js";
-
-import { expect } from "vitest";
 
 describe("json-schema-ref-parser package exports", () => {
   function is$RefParser(parser: typeof defaultExport) {
@@ -27,21 +24,33 @@ describe("json-schema-ref-parser package exports", () => {
     return true;
   }
 
-  // it("should export the $RefParser class as the default CommonJS export", async () => {
-  //   expect(commonJSExport).to.satisfy(is$RefParser);
-  // });
-
   it("should export the $RefParser class as the default ESM export", async () => {
     expect(defaultExport).to.satisfy(is$RefParser);
   });
 
-  it("should export the $RefParser class as the named default ESM export", async () => {
-    expect(namedDefaultExport).to.satisfy(is$RefParser);
+  it("exports the same parser class by name and by default", () => {
+    expect($RefParser).toBe(defaultExport);
   });
 
   it("should export the JSONParserError class as a named ESM export", async () => {
     expect(JSONParserError).to.be.a("function");
     expect(JSONParserError.name).to.equal("JSONParserError");
+  });
+
+  it("serializes inherited and non-enumerable error fields without copying methods or symbols", () => {
+    const error = new JSONParserError("Invalid input", "schema.json", { cause: "Bad syntax" });
+    const extra = Symbol("extra");
+    Object.defineProperty(error, extra, { value: "private" });
+
+    const serialized = error.toJSON();
+    expect(serialized).toMatchObject({
+      name: error.name,
+      message: error.message,
+      cause: error.cause,
+      footprint: error.footprint,
+    });
+    expect(serialized).not.toHaveProperty("toJSON");
+    expect(Object.getOwnPropertySymbols(serialized)).toEqual([]);
   });
 
   it("should export the InvalidPointerError class as a named ESM export", async () => {

@@ -1,5 +1,5 @@
 import { isObject } from "./util/reference-location.js";
-import Pointer, { nullSymbol } from "./pointer.js";
+import Pointer, { type LocatedPointer } from "./pointer.js";
 import type {
   JSONParserError,
   JSONParserErrorGroup,
@@ -74,8 +74,7 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
    * This path is relative to the path of the main JSON schema file.
    *
    * This path does NOT contain document fragments (JSON pointers). It always references an ENTIRE file.
-   * Use methods such as {@link $Ref#get}, {@link $Ref#resolve}, and {@link $Ref#exists} to get
-   * specific JSON pointers within the file.
+   * Use {@link $Ref#resolve} to get specific JSON pointers within the file.
    *
    * @type {string}
    */
@@ -144,33 +143,6 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
   }
 
   /**
-   * Determines whether the given JSON reference exists within this {@link $Ref#value}.
-   *
-   * @param path - The full path being resolved, optionally with a JSON pointer in the hash
-   * @param options
-   * @returns
-   */
-  exists(path: string, options?: O) {
-    try {
-      this.resolve(path, options);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * Resolves the given JSON reference within this {@link $Ref#value} and returns the resolved value.
-   *
-   * @param path - The full path being resolved, optionally with a JSON pointer in the hash
-   * @param options
-   * @returns - Returns the resolved value
-   */
-  get(path: string, options?: O) {
-    return this.resolve(path, options)?.value;
-  }
-
-  /**
    * Resolves the given JSON reference within this {@link $Ref#value}.
    *
    * @param path - The full path being resolved, optionally with a JSON pointer in the hash
@@ -190,15 +162,10 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
     visitedRefPaths?: Set<string>,
     resolveFinalReference = true,
     context?: ResolutionContext,
-  ) {
+  ): LocatedPointer<S, O> | null {
     const pointer = new Pointer<S, O>(this, path, friendlyPath, context);
     try {
-      const resolved = pointer.resolve(this.value, options, pathFromRoot, visitedRefPaths, resolveFinalReference);
-      if (resolved.value === nullSymbol) {
-        resolved.value = null;
-      }
-
-      return resolved;
+      return pointer.resolve(this.value, options, pathFromRoot, visitedRefPaths, resolveFinalReference);
     } catch (err) {
       if (!options || !options.continueOnError || !isHandledError(err)) {
         throw err;
@@ -227,9 +194,6 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
   set(path: string, value: JSONValue) {
     const pointer = new Pointer(this, path);
     this.value = pointer.set(this.value, value);
-    if (this.value === nullSymbol) {
-      this.value = null;
-    }
   }
 
   /**
@@ -369,13 +333,7 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
           defineDataProperty(merged, key, resolvedValue[key], budget);
         } else {
           // Key is already in merged, so we should merge them if both are objects
-          if (
-            mergeKeys &&
-            typeof merged[key] === "object" &&
-            merged[key] !== null &&
-            typeof resolvedValue[key] === "object" &&
-            resolvedValue[key] !== null
-          ) {
+          if (mergeKeys && isObject(merged[key]) && isObject(resolvedValue[key])) {
             defineDataProperty(merged, key, deepMerge(resolvedValue[key], merged[key], budget), budget);
           }
         }
@@ -397,12 +355,8 @@ function safelyDecodeURI(value: string): string {
   }
 }
 
-function deepMerge(target: unknown, source: unknown, budget: PropertyBudget): unknown {
-  // If either isn't an object, just return source (overwrite)
+function deepMerge(target: unknown, source: Record<string, unknown>, budget: PropertyBudget): unknown {
   if (!isObject(target)) {
-    return source;
-  }
-  if (!isObject(source)) {
     return source;
   }
   // Arrays are replacement values, including when an object replaces a target

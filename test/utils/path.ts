@@ -16,7 +16,7 @@ function filesystemPathHelpers() {
      * Returns the relative path of a file in the "test" directory
      */
     rel(file: string) {
-      const relativePath = nodePath.normalize(nodePath.join(file));
+      const relativePath = nodePath.normalize(file);
       const filePath = isWindows() ? nodePath.resolve(relativePath) : relativePath;
       return convertPathToPosix(filePath);
     },
@@ -41,13 +41,7 @@ function filesystemPathHelpers() {
      * (e.g. "file://path/to/json-schema-ref-parser/test/files...")
      */
     url(file: string) {
-      let pathname = path.abs(file);
-
-      if (isWindows()) {
-        pathname = convertPathToPosix(pathname);
-      }
-
-      return new URL(`file://${pathname}`).toString();
+      return new URL(`file://${path.abs(file)}`).toString();
     },
 
     /**
@@ -78,23 +72,8 @@ function urlPathHelpers() {
   const path = {
     /**
      * Returns the relative path of a file in the "test" directory
-     *
-     * NOTE: When running in Karma the absolute path is returned instead
      */
-    rel(file: string) {
-      // Encode special characters in paths
-      file = encodePath(file);
-
-      if (window.location.href.indexOf(testsDir) === 0) {
-        // We're running from the "/test/index.html" page, directly in a browser.
-        // So return the relative path from the "test" directory.
-        return file;
-      } else {
-        // We're running in Karma, so return an absolute path,
-        // since we don't know the relative path of the "test" directory.
-        return testsDir.replace(/^https?:\/\/[^/]+(\/.*)/, "$1" + file);
-      }
-    },
+    rel: encodePath,
 
     /**
      * Returns the absolute path of a file in the "test" directory

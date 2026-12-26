@@ -105,7 +105,7 @@ async function loadDocument<S extends object, O extends ParserOptions<S>>(
     const parsedRef = $refs._$refs[withoutHash];
     return parsedRef ? crawl(result, withoutHash, parsedRef.dynamicIdScope, $refs, options, target.unmatched) : [];
   } catch (err) {
-    if (!options?.continueOnError || !isHandledError(err)) {
+    if (!options.continueOnError || !isHandledError(err)) {
       throw err;
     }
 

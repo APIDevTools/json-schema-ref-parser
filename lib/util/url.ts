@@ -100,7 +100,7 @@ export function encodePointerToken(token: string): string {
 export function cwd() {
   if (typeof window !== "undefined" && window.location && window.location.href) {
     const href = window.location.href;
-    if (!href || !href.startsWith("http")) {
+    if (!href.startsWith("http")) {
       // try parsing as url, and if it fails, return root url /
       try {
         new URL(href);
@@ -291,15 +291,6 @@ export function isUnsafeUrl(path: unknown): boolean {
   return false;
 }
 
-/**
- * Determines whether an HTTP(S) URL is unsafe, including hostnames that resolve
- * to a non-public IP address. DNS resolution is only available in Node.js; in a
- * browser, {@link isUnsafeUrl} remains the source of truth and the browser's
- * own network security model applies.
- *
- * DNS lookup failures are allowed to propagate so callers fail closed rather
- * than fetching a hostname whose addresses could not be validated.
- */
 export interface ResolvedUrlAddress {
   address: string;
   family: number;
@@ -315,6 +306,8 @@ export interface UrlSafetyResult {
  * validated. Callers that perform the request must pin their connection to
  * these addresses; resolving the hostname again would reintroduce a DNS
  * rebinding race between validation and connection establishment.
+ * DNS lookup failures propagate so callers fail closed. Browsers rely on
+ * {@link isUnsafeUrl} and their own network security model.
  */
 export async function resolveUrlSafety(path: unknown): Promise<UrlSafetyResult> {
   if (isUnsafeUrl(path)) {
@@ -349,10 +342,6 @@ export async function resolveUrlSafety(path: unknown): Promise<UrlSafetyResult> 
   }
 
   return { unsafe: false, addresses };
-}
-
-export async function isUnsafeUrlWithDns(path: unknown): Promise<boolean> {
-  return (await resolveUrlSafety(path)).unsafe;
 }
 
 /**
@@ -424,7 +413,7 @@ function parseIPv4Address(ip: string): number[] | undefined {
 /**
  * Helper function to check if an IPv4 address is in a non-public range.
  */
-function isUnsafeIPv4Address([a, b, c, d]: number[]): boolean {
+function isUnsafeIPv4Address([a, b, c]: number[]): boolean {
   return (
     a === 0 ||
     a === 10 ||
@@ -435,8 +424,7 @@ function isUnsafeIPv4Address([a, b, c, d]: number[]): boolean {
     (a === 192 && b === 0 && c === 0) ||
     (a === 192 && b === 168) ||
     (a === 198 && (b === 18 || b === 19)) ||
-    a >= 224 ||
-    (a === 255 && b === 255 && c === 255 && d === 255)
+    a >= 224
   );
 }
 
@@ -553,7 +541,7 @@ function isUnsafeEmbeddedIPv4(high: number, low: number) {
 function containsUnsafeHostname(value: string): boolean {
   const candidates = value
     .split(/[\s/?#]+/)
-    .map((candidate) => candidate.replace(/^[a-z][\d+.a-z-]*:\/\//i, "").replace(/:\d+$/, ""))
+    .map((candidate) => candidate.replace(/:\d+$/, ""))
     .filter(Boolean);
 
   return candidates.some((candidate) => isUnsafeHostname(candidate));
@@ -631,14 +619,13 @@ export function fromFileSystemPath(path: string) {
     const projectDirPosixPath = convertPathToPosix(projectDir);
     const posixUpper = projectDirPosixPath.toUpperCase();
     const hasProjectDir = upperPath.includes(posixUpper);
-    const hasProjectUri = upperPath.includes(posixUpper);
     const isAbsolutePath =
       isAbsoluteWin32Path.test(path) ||
       path.startsWith("http://") ||
       path.startsWith("https://") ||
       path.startsWith("file://");
 
-    if (!(hasProjectDir || hasProjectUri || isAbsolutePath) && !projectDir.startsWith("http")) {
+    if (!hasProjectDir && !isAbsolutePath && !projectDir.startsWith("http")) {
       const join = (a: string, b: string) => {
         if (a.endsWith("/") || a.endsWith("\\")) {
           return a + b;

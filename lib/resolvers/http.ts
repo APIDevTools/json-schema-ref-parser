@@ -99,14 +99,7 @@ const httpResolver: BuiltInHTTPResolver = {
    * Reads the given URL and returns its raw contents as a Buffer.
    */
   read(file: FileInfo) {
-    const u = url.parse(file.url);
-
-    if (typeof window !== "undefined" && !u.protocol) {
-      // Use the protocol of the current page
-      u.protocol = url.parse(location.href).protocol;
-    }
-
-    return download(u, this);
+    return download(url.parse(file.url), this);
   },
 };
 
@@ -118,12 +111,10 @@ export default httpResolver;
  * The promise resolves with the raw downloaded data, or rejects if there is an HTTP error.
  */
 async function download<S extends object = JSONSchema>(
-  u: URL | string,
+  u: URL,
   httpOptions: HTTPResolverOptions<S>,
-  _redirects?: string[],
+  redirects: string[] = [],
 ): Promise<Buffer> {
-  u = url.parse(u);
-  const redirects = _redirects || [];
   redirects.push(u.href);
   let pendingResponse: PendingResponse | undefined;
 
@@ -152,9 +143,8 @@ async function download<S extends object = JSONSchema>(
           throw Object.assign(new Error(`HTTP ${res.status} redirect with no location header`), { status: res.status });
         }
 
-        const redirectTo = url.resolve(u.href, location);
-        const redirectOptions =
-          url.parse(redirectTo).origin === u.origin ? httpOptions : withoutSensitiveHeaders(httpOptions);
+        const redirectTo = url.parse(url.resolve(u.href, location));
+        const redirectOptions = redirectTo.origin === u.origin ? httpOptions : withoutSensitiveHeaders(httpOptions);
         return download(redirectTo, redirectOptions, redirects);
       }
     } else {

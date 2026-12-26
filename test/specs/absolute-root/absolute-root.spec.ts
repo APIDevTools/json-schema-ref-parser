@@ -1,4 +1,4 @@
-import { describe, it, beforeEach, afterEach } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resolve } from "path";
 import $RefParser from "../../../lib/index.js";
 import path from "../../utils/path.js";
@@ -8,43 +8,10 @@ import parsedSchema from "./parsed.js";
 import dereferencedSchema from "./dereferenced.js";
 import bundledSchema from "./bundled.js";
 
-import { expect } from "vitest";
-const url = { cwd: urlModule.cwd };
-
 describe("When executed in the context of root directory", () => {
-  // Store the OS root directory
-  const root = resolve("/");
-
-  // Store references to the original methods
-  const originalProcessCwd = process.cwd;
-  const originalUrlCwd = url.cwd;
-
-  /**
-   * A mock `process.cwd()` implementation that always returns the root diretory
-   */
-  function mockProcessCwd() {
-    return root;
-  }
-
-  /**
-   * Temporarily mocks `process.cwd()` while calling the real `url.cwd()` implemenation
-   */
-  function mockUrlCwd() {
-    try {
-      process.cwd = mockProcessCwd;
-      return originalUrlCwd();
-    } finally {
-      process.cwd = originalProcessCwd;
-    }
-  }
-
   beforeEach(() => {
-    url.cwd = mockUrlCwd;
-  });
-
-  afterEach(() => {
-    url.cwd = originalUrlCwd;
-    process.cwd = originalProcessCwd; // already restored by the finally block above, but just in case
+    const cwd = vi.spyOn(urlModule, "cwd").mockReturnValue(resolve("/"));
+    return () => cwd.mockRestore();
   });
 
   it("should parse successfully from an absolute path", async () => {

@@ -1,12 +1,9 @@
 import type {
   JSONSchema4,
-  JSONSchema4Object,
   JSONSchema4Type,
   JSONSchema6,
-  JSONSchema6Object,
   JSONSchema6Type,
   JSONSchema7,
-  JSONSchema7Object,
   JSONSchema7Type,
 } from "json-schema";
 import type { Callback } from "../util/maybe.js";
@@ -16,7 +13,6 @@ import type { ParserOptions } from "../options.js";
 export type JSONSchema = JSONSchema4 | JSONSchema6 | JSONSchema7;
 /** The JSON values that can be assigned through a pointer. */
 export type JSONValue = JSONSchema4Type | JSONSchema6Type | JSONSchema7Type;
-export type JSONSchemaObject = JSONSchema4Object | JSONSchema6Object | JSONSchema7Object;
 /** A root pointer can target a scalar, including values returned by custom parsers. */
 export type Scalar = string | number | bigint | boolean | symbol | null | undefined;
 export type ResolvedSchema<S extends object> = S | Scalar;
