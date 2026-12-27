@@ -1,4 +1,5 @@
 import * as url from "./url.js";
+import { assertPathsFit, type OperationLimits } from "./limits.js";
 import { isObject } from "./object.js";
 import type { ParserOptions } from "../options.js";
 import type { JSONSchema } from "../index.js";
@@ -61,7 +62,7 @@ export function registerSchemaResources<S extends object = JSONSchema, O extends
     return;
   }
 
-  walkSchema(value, basePath, dynamicIdScope, (node, sourcePath, scopeBase, legacyId, parentBase) => {
+  walkSchema(value, basePath, dynamicIdScope, $refs._limits, (node, sourcePath, scopeBase, legacyId, parentBase) => {
     if (scopeBase !== parentBase) {
       $refs._addAlias(scopeBase, node, pathType, dynamicIdScope, legacyId, sourcePath);
     }
@@ -73,6 +74,7 @@ export function walkSchema(
   value: unknown,
   basePath: string,
   dynamicIdScope: boolean,
+  limits: OperationLimits,
   onObject: (node: object, path: string, scopeBase: string, legacyId: LegacyIdScope, parentBase: string) => void,
 ) {
   const seen = new Map<object, string | Set<string>>();
@@ -80,7 +82,15 @@ export function walkSchema(
   // A relative $id can change the scope on every turn around an object cycle.
   const parents = dynamicIdScope ? new Set<object>() : undefined;
 
-  function visit(node: Record<string, unknown>, path: string, parentBase: string, inheritedLegacyId?: LegacyIdScope) {
+  function visit(
+    node: Record<string, unknown>,
+    path: string,
+    parentBase: string,
+    depth: number,
+    inheritedLegacyId?: LegacyIdScope,
+  ) {
+    limits.check();
+    assertPathsFit(depth, path);
     if (parents?.has(node)) {
       return;
     }
@@ -104,17 +114,22 @@ export function walkSchema(
     parents?.add(node);
     onObject(node, path, scopeBase, legacyId, parentBase);
 
-    for (const key of Object.keys(node)) {
+    const keys = Object.keys(node);
+    if (previous !== undefined) {
+      // Reusing a wide YAML mapping under another base revisits every key.
+      limits.steps.add(keys.length);
+    }
+    for (const key of keys) {
       const child = node[key];
       if (isObject(child) && !ArrayBuffer.isView(child)) {
-        visit(child, path + "/" + url.encodePointerToken(key), scopeBase, legacyId);
+        visit(child, path + "/" + url.encodePointerToken(key), scopeBase, depth + 1, legacyId);
       }
     }
     parents?.delete(node);
   }
 
   if (isObject(value) && !ArrayBuffer.isView(value)) {
-    visit(value, basePath + "#", basePath);
+    visit(value, basePath + "#", basePath, 0);
   }
 }
 

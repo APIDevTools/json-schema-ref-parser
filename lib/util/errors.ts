@@ -70,6 +70,40 @@ export class JSONParserError extends Error {
   }
 }
 
+/**
+ * Keep error equality exact even for long, shared path prefixes. Some engines
+ * hash very long strings by length alone. Index those strings a piece at a time.
+ */
+interface FootprintNode {
+  endings?: Set<string>;
+  prefixes?: Map<string, FootprintNode>;
+}
+
+export class ErrorFootprints {
+  private readonly root: FootprintNode = {};
+
+  add(footprint: string): boolean {
+    let node = this.root;
+    const size = 8192;
+    let offset = 0;
+    while (footprint.length - offset > size) {
+      const part = footprint.slice(offset, offset + size);
+      const prefixes = (node.prefixes ??= new Map<string, FootprintNode>());
+      let next = prefixes.get(part);
+      if (!next) {
+        next = {};
+        prefixes.set(part, next);
+      }
+      node = next;
+      offset += size;
+    }
+    const endings = (node.endings ??= new Set<string>());
+    const count = endings.size;
+    endings.add(footprint.slice(offset));
+    return endings.size !== count;
+  }
+}
+
 function formatSource(path: string) {
   if (isFileSystemPath(path)) {
     return toFileSystemPath(path);
@@ -100,7 +134,8 @@ export class JSONParserErrorGroup<
     this.files = parser;
     this.name = "JSONParserErrorGroup";
     const source = formatSource(parser.$refs._getRoot().path);
-    this.message = `${this.errors.length} error${this.errors.length > 1 ? "s" : ""} occurred while reading '${source}'`;
+    const count = this.errors.length;
+    this.message = `${count} error${count > 1 ? "s" : ""} occurred while reading '${source}'`;
   }
   toJSON = toJSON.bind(this);
 
@@ -108,13 +143,12 @@ export class JSONParserErrorGroup<
     parser: $RefParser<S, O>,
   ) {
     const errors: $RefError[] = [];
-    const footprints = new Set<string>();
+    const footprints = new ErrorFootprints();
 
     const refs = [...Object.values(parser.$refs._$refs), ...Object.values(parser.$refs._aliases)];
     for (const $ref of refs) {
       for (const error of $ref.errors) {
-        if (!footprints.has(error.footprint)) {
-          footprints.add(error.footprint);
+        if (footprints.add(error.footprint)) {
           errors.push(error);
         }
       }
@@ -214,6 +248,11 @@ export function getErrorMessage(err: unknown): string | undefined {
 
 export function isHandledError(err: unknown): err is JSONParserError | JSONParserErrorGroup {
   return err instanceof JSONParserError || err instanceof JSONParserErrorGroup;
+}
+
+/** An expired operation cannot continue collecting ordinary parser errors. */
+export function isRecoverableError(err: unknown): err is JSONParserError | JSONParserErrorGroup {
+  return isHandledError(err) && !(err instanceof TimeoutError);
 }
 
 export function normalizeError<T extends JSONParserError>(err: T): T {

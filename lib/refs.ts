@@ -1,4 +1,5 @@
-import $Ref, { type ResolutionContext } from "./ref.js";
+import $Ref from "./ref.js";
+import { OperationLimits, type ResolutionContext } from "./util/limits.js";
 import * as url from "./util/url.js";
 import type { JSONValue } from "./types/index.js";
 import type { ParserOptions } from "./options.js";
@@ -23,6 +24,12 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
    * See https://apidevtools.com/json-schema-ref-parser/docs/refs.html#circular
    */
   public circular = false;
+
+  readonly _limits: OperationLimits;
+
+  constructor(options?: ParserOptions<S>, start?: number) {
+    this._limits = new OperationLimits(options, start);
+  }
 
   /**
    * Returns the paths/URLs of all the files in your schema (including the main schema file).
@@ -141,6 +148,7 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
   ) {
     const withoutHash = url.stripHash(path);
 
+    this._limits.addIdentifier(withoutHash);
     if (!withoutHash || this._$refs[withoutHash] || this._aliases[withoutHash]) {
       return this._$refs[withoutHash] || this._aliases[withoutHash];
     }
@@ -164,7 +172,7 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
    * @param [options]
    * @param visitedRefPaths - the active paths in the current reference chain
    * @param resolveFinalReference - whether to follow a `$ref` at the resolved value
-   * @param context - chain shortcuts and merge budget for the current operation
+   * @param context - chain shortcuts and limits shared by nested lookups in this operation
    * @returns
    * @protected
    */

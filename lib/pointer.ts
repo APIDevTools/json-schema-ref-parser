@@ -1,6 +1,7 @@
 import type { ParserOptions } from "./options.js";
 
-import $Ref, { type ResolutionContext } from "./ref.js";
+import $Ref from "./ref.js";
+import type { LookupSteps, ResolutionContext } from "./util/limits.js";
 import * as url from "./util/url.js";
 import { JSONParserError, InvalidPointerError, MissingPointerError, isHandledError } from "./util/errors.js";
 import { getSchemaBasePath, getSchemaIdMode, type LegacyIdScope } from "./util/schema-resources.js";
@@ -124,13 +125,20 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
     visitedRefPaths = new Set<string>(),
     resolveFinalReference = true,
   ): LocatedPointer<S, O> {
+    this.context?.limits.check();
     const tokens = Pointer.parse(this.path, this.originalPath);
     const found: string[] = [];
+    if (visitedRefPaths.size === 0) {
+      this.context?.startLookup();
+    }
+    // Paths, lists of names, and siblings of a reference only count when there is much to read.
+    this.context?.lookup.pointer(this.path, tokens);
 
     // Crawl the object, one token at a time
     this.start(obj);
 
     for (let i = 0; i < tokens.length; i++) {
+      this.context?.limits.check();
       // During token walking, if the current value is an extended $ref (has sibling keys
       // alongside $ref, as allowed by JSON Schema 2019-09+), and resolveIf$Ref marks it
       // as circular because the $ref resolves to the same path we're walking, we should
@@ -139,9 +147,10 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
       // $ref: "#/$defs/Foo" and $defs: { Foo: {...} } as siblings.
       const wasCircular = this.circular;
       const wasChainCircular = this.chainCircular;
-      const isExtendedRef = $Ref.isExtended$Ref(this.value);
+      const isExtendedRef = $Ref.isExtended$Ref(this.value, this.context?.lookup);
       if (resolveIf$Ref(this, options, tokens[i], pathFromRoot, visitedRefPaths)) {
         // The $ref path has changed, so append the remaining tokens to the path
+        this.context?.lookup.add(Math.floor((tokens.length - i) / 32));
         this.path = Pointer.join(this.path, tokens.slice(i));
       } else if (isExtendedRef) {
         // resolveIf$Ref set circular=true on an extended $ref during token walking.
@@ -166,12 +175,12 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
       }
 
       if (!hasOwnToken(parent, token) || parent[token] === undefined) {
-        const match = slashKeys(parent, tokens, i).find(
+        const match = slashKeys(parent, tokens, i, this.context?.lookup).find(
           ({ key }) => hasOwnToken(parent, key) && parent[key] !== undefined,
         );
         if (match && hasOwnToken(parent, match.key)) {
           this.value = parent[match.key];
-          this.setLocation(locateChild(this.$ref.$refs, this.location, match.key, this.value));
+          this.setLocation(locateChild(this.$ref.$refs, this.location, match.key, this.value, this.context?.lookup));
           i = match.end;
           this.chainCircular = wasChainCircular;
           continue;
@@ -197,7 +206,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
 
       this.chainCircular = wasChainCircular;
       found.push(token);
-      this.setLocation(locateChild(this.$ref.$refs, this.location, token, this.value));
+      this.setLocation(locateChild(this.$ref.$refs, this.location, token, this.value, this.context?.lookup));
     }
 
     if (resolveFinalReference && $Ref.is$Ref(this.value)) {
@@ -222,6 +231,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
    */
   set(obj: unknown, value: JSONValue, options?: O) {
     const tokens = Pointer.parse(this.path);
+    this.context?.lookup.pointer(this.path, tokens);
     let token;
 
     if (tokens.length === 0) {
@@ -250,7 +260,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
         this.value = setValue(this, token, {});
       }
 
-      this.setLocation(locateChild(this.$ref.$refs, this.location, token, this.value));
+      this.setLocation(locateChild(this.$ref.$refs, this.location, token, this.value, this.context?.lookup));
     }
 
     // Set the value of the final token
@@ -396,7 +406,7 @@ function resolveIf$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
     // Pure reference chains can be followed iteratively. Extended refs still use
     // the existing one-hop behavior because their values must be merged on return.
     while ($Ref.isAllowed$Ref(pointer.value, options)) {
-      const extended = $Ref.isExtended$Ref(pointer.value);
+      const extended = $Ref.isExtended$Ref(pointer.value, pointer.context?.lookup);
       const sourceValue = pointer.value;
       const parentPath = pointer.path;
       const $refPath = firstRefPath ?? resolvePointerTarget(pointer, sourceValue.$ref);
@@ -473,7 +483,7 @@ function resolveIf$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
         ) {
           return pathChanged;
         }
-        pointer.value = $Ref.dereference(sourceValue, resolved.value, options, pointer.context?.merges);
+        pointer.value = $Ref.dereference(sourceValue, resolved.value, options, pointer.context?.limits.merges);
         pointer.setLocation(
           locateMergedValue(
             pointer.$ref.$refs,
@@ -526,12 +536,14 @@ export function hasOwnToken(value: object, token: string): value is Record<strin
  * keys against whole tokens instead of building every prefix of a missing path.
  * Test the longest matches first so shorter getters remain untouched.
  */
-export function slashKeys(parent: unknown, tokens: string[], start: number) {
+export function slashKeys(parent: unknown, tokens: string[], start: number, steps?: LookupSteps) {
   const matches: { key: string; end: number }[] = [];
   if (start + 1 >= tokens.length || Array.isArray(parent) || (!isObject(parent) && typeof parent !== "function")) {
     return matches;
   }
-  for (const key of Object.getOwnPropertyNames(parent)) {
+  const names = Object.getOwnPropertyNames(parent);
+  steps?.addNames(names.length);
+  for (const key of names) {
     if (!key.includes("/")) {
       continue;
     }

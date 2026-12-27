@@ -3,7 +3,7 @@ import parse, { type ParseTarget } from "./parse.js";
 import { resolveReferencePath } from "./resolve-external/reference-path.js";
 import resolveExternalWithMatcher from "./resolve-external/with-matcher.js";
 import * as url from "./util/url.js";
-import { isHandledError, UnmatchedResolverError } from "./util/errors.js";
+import { isRecoverableError, UnmatchedResolverError } from "./util/errors.js";
 import { walkSchema } from "./util/schema-resources.js";
 import type $Refs from "./refs.js";
 import type { ParserOptions } from "./options.js";
@@ -68,29 +68,34 @@ function crawl<S extends object, O extends ParserOptions<S>>(
   unmatched: Map<string, string>,
 ): Promise<unknown[]> {
   const loads: Promise<unknown>[] = [];
-  walkSchema(value, path, dynamicIdScope, (node, sourcePath, scopeBase) => {
-    if (!$Ref.isExternal$Ref(node)) {
-      return;
-    }
-    try {
-      const reference = node.$ref;
-      const fromRoot = options.dereference?.externalReferenceResolution === "root";
-      const baseUrl = fromRoot ? url.cwd() : dynamicIdScope ? scopeBase : sourcePath;
-      // Check access at every occurrence, including cache hits. parse() registers
-      // each new document before its first await, so only that load needs a promise.
-      const target = resolveReferencePath(baseUrl, reference, sourcePath, $refs, options);
-      if (!target) {
+  try {
+    walkSchema(value, path, dynamicIdScope, $refs._limits, (node, sourcePath, scopeBase) => {
+      if (!$Ref.isExternal$Ref(node)) {
         return;
       }
-      const documentPath = url.stripHash(target);
-      if (!$refs._get$Ref(documentPath) && !unmatched.has(documentPath)) {
-        loads.push(loadDocument({ url: target, baseUrl, reference, sourcePath, unmatched }, $refs, options));
+      try {
+        const reference = node.$ref;
+        const fromRoot = options.dereference?.externalReferenceResolution === "root";
+        const baseUrl = fromRoot ? url.cwd() : dynamicIdScope ? scopeBase : sourcePath;
+        // Check access at every occurrence, including cache hits. parse() registers
+        // each new document before its first await, so only that load needs a promise.
+        const target = resolveReferencePath(baseUrl, reference, sourcePath, $refs, options);
+        if (!target) {
+          return;
+        }
+        const documentPath = url.stripHash(target);
+        if (!$refs._get$Ref(documentPath) && !unmatched.has(documentPath)) {
+          loads.push(loadDocument({ url: target, baseUrl, reference, sourcePath, unmatched }, $refs, options));
+        }
+      } catch (err) {
+        // Keep errors in traversal order alongside the other pending loads.
+        loads.push(Promise.reject(err));
       }
-    } catch (err) {
-      // Keep errors in traversal order alongside the other pending loads.
-      loads.push(Promise.reject(err));
-    }
-  });
+    });
+  } catch (error) {
+    // Observe previously started reads even if a traversal limit stopped the walk.
+    loads.push(Promise.reject(error));
+  }
   return Promise.all(loads);
 }
 
@@ -105,7 +110,7 @@ async function loadDocument<S extends object, O extends ParserOptions<S>>(
     const parsedRef = $refs._$refs[withoutHash];
     return parsedRef ? crawl(result, withoutHash, parsedRef.dynamicIdScope, $refs, options, target.unmatched) : [];
   } catch (err) {
-    if (!options.continueOnError || !isHandledError(err)) {
+    if (!options.continueOnError || !isRecoverableError(err)) {
       throw err;
     }
 

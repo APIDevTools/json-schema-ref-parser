@@ -23,6 +23,8 @@ import {
   UnmatchedParserError,
   UnmatchedResolverError,
   isHandledError,
+  isRecoverableError,
+  TimeoutError,
   JSONParserErrorGroup,
 } from "./util/errors.js";
 import { schemaObject } from "./util/object.js";
@@ -91,6 +93,7 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
   public parse(path: string, schema: unknown, options: O): Promise<S>;
   public parse(...args: OperationArguments<O, SchemaCallback<S>>): Promise<S | boolean | null | void>;
   async parse(...input: OperationArguments<O, SchemaCallback<S>>): Promise<S | boolean | null | void> {
+    const start = Date.now();
     let args: NormalizedArguments<S>;
     try {
       args = normalizeArgs<S, O, S | boolean | null, unknown>(input);
@@ -107,9 +110,10 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
 
     // Reset everything
     this.schema = null;
-    this.$refs = new $Refs();
+    this.$refs = new $Refs(args.options, start);
 
     try {
+      this.$refs._limits.check();
       // If the path is a filesystem path, then convert it to a URL.
       // NOTE: According to the JSON Reference spec, these should already be URLs,
       // but, in practice, many people use local filesystem paths instead.
@@ -141,6 +145,7 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
       }
 
       const result = await promise;
+      this.$refs._limits.check();
 
       if (typeof result === "boolean" || (result !== null && typeof result === "object" && !isBuffer(result))) {
         this.schema = typeof result === "boolean" ? result : schemaObject<S>(result);
@@ -151,7 +156,7 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
         throw new SyntaxError(`"${this.$refs._getRoot().path || result}" is not a valid JSON Schema`);
       }
     } catch (err) {
-      if (!args.options.continueOnError || !isHandledError(err)) {
+      if (!args.options.continueOnError || !isRecoverableError(err)) {
         return maybe(args.callback, Promise.reject(err));
       }
 
@@ -355,7 +360,7 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
 
     try {
       await loadSchema<S>(this, "resolve", args);
-      _dereference<S>(this, args.options);
+      _dereference<S>(this, args.options, this.$refs._limits);
       finalize(this);
       return maybe(args.callback, Promise.resolve(this.schema));
     } catch (err) {
@@ -386,6 +391,7 @@ function rejectNormalizationError<T, O>(args: OperationArguments<O, Callback<T>>
 function finalize<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
   parser: $RefParser<S, O>,
 ) {
+  parser.$refs._limits.check();
   const errors = JSONParserErrorGroup.getParserErrors(parser);
   if (errors.length > 0) {
     throw new JSONParserErrorGroup(parser);
@@ -410,6 +416,7 @@ export {
   ExcludedPathMatcher,
   $RefsCallback,
   isHandledError,
+  TimeoutError,
   JSONParserErrorGroup,
   SchemaCallback,
   ResolvedSchema,

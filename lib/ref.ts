@@ -7,10 +7,11 @@ import type {
   ParserError,
   ResolverError,
 } from "./util/errors.js";
-import { InvalidPointerError, isHandledError, normalizeError } from "./util/errors.js";
+import { ErrorFootprints, InvalidPointerError, isRecoverableError, normalizeError } from "./util/errors.js";
 import { safePointerToPath, stripHash, getHash } from "./util/url.js";
 import type $Refs from "./refs.js";
 import type { ParserOptions } from "./options.js";
+import { Budget, type LookupSteps, OperationLimits, ResolutionContext } from "./util/limits.js";
 import type { JSONSchema } from "./index.js";
 import type { LegacyIdScope } from "./util/schema-resources.js";
 import type { JSONValue } from "./types/index.js";
@@ -21,47 +22,6 @@ export interface ReferenceObject extends Record<string, unknown> {
 }
 
 export type $RefError = JSONParserError | ResolverError | ParserError | MissingPointerError;
-
-/** Limit the total work of expanding references in one operation. */
-export class PropertyBudget {
-  private copied = 0;
-
-  constructor(
-    private readonly option: "maxMergedProperties" | "maxClonedProperties",
-    private readonly limit = 1_000_000,
-  ) {}
-
-  add(count = 1) {
-    this.copied += count;
-    if (this.copied > this.limit) {
-      throw new RangeError(`Exceeded dereference.${this.option} (${this.limit}) while copying reference properties.`);
-    }
-  }
-}
-
-/** Shared only by the pointer lookups of one bundle or dereference pass. */
-export class ResolutionContext {
-  private readonly chains = new Map<string, { next: string; path: string; indirections: number }>();
-  readonly merges: PropertyBudget;
-
-  constructor(maxMergedProperties?: number) {
-    this.merges = new PropertyBudget("maxMergedProperties", maxMergedProperties);
-  }
-
-  /** Walk overlong chains normally to report the exact link that exceeds maxDepth. */
-  getShortcut(path: string, next: string, remainingDepth: number) {
-    const cached = this.chains.get(path);
-    return cached?.next === next && cached.indirections <= remainingDepth ? cached : undefined;
-  }
-
-  /** The final hop already points directly to the target or used an existing shortcut. */
-  rememberChain(start: string, hops: string[], target: string, indirections: number) {
-    for (let i = 0; i + 1 < hops.length; i++) {
-      this.chains.set(start, { next: hops[i], path: target, indirections: indirections - i });
-      start = hops[i];
-    }
-  }
-}
 
 /**
  * This class represents a single JSON reference and its resolved value.
@@ -115,6 +75,7 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
    * Errors collected for this document.
    */
   errors: Array<$RefError> = [];
+  #errorFootprints?: ErrorFootprints;
 
   constructor($refs: $Refs<S, O>, path: string) {
     this.path = path;
@@ -128,17 +89,13 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
    * @returns
    */
   addError(err: $RefError | JSONParserErrorGroup) {
-    const existingErrors = this.errors.map(({ footprint }) => footprint);
-
-    // the path has been almost certainly set at this point,
-    // but just in case something went wrong, normalizeError injects path if necessary
-    // moreover, certain errors might point at the same spot, so filter them out to reduce noise
-    if ("errors" in err) {
-      this.errors.push(
-        ...err.errors.map(normalizeError).filter(({ footprint }) => !existingErrors.includes(footprint)),
-      );
-    } else if (!existingErrors.includes(err.footprint)) {
-      this.errors.push(normalizeError(err));
+    // Keep insertion order without rebuilding every previous error's path
+    // each time continueOnError collects another failure.
+    const seen = (this.#errorFootprints ??= new ErrorFootprints());
+    for (const error of "errors" in err ? err.errors : [err]) {
+      if (seen.add(normalizeError(error).footprint)) {
+        this.errors.push(error);
+      }
     }
   }
 
@@ -151,7 +108,7 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
    * @param pathFromRoot - The path of `obj` from the schema root
    * @param visitedRefPaths - the active paths in the current reference chain
    * @param resolveFinalReference - whether to follow a `$ref` at the resolved value
-   * @param context - chain shortcuts and merge budget for the current operation
+   * @param context - chain shortcuts and limits shared by nested lookups in this operation
    * @returns
    */
   resolve(
@@ -161,13 +118,15 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
     pathFromRoot?: string,
     visitedRefPaths?: Set<string>,
     resolveFinalReference = true,
-    context?: ResolutionContext,
+    context = new ResolutionContext(new OperationLimits(options)),
   ): LocatedPointer<S, O> | null {
     const pointer = new Pointer<S, O>(this, path, friendlyPath, context);
     try {
-      return pointer.resolve(this.value, options, pathFromRoot, visitedRefPaths, resolveFinalReference);
+      const result = pointer.resolve(this.value, options, pathFromRoot, visitedRefPaths, resolveFinalReference);
+      context.limits.check();
+      return result;
     } catch (err) {
-      if (!options || !options.continueOnError || !isHandledError(err)) {
+      if (!options || !options.continueOnError || !isRecoverableError(err)) {
         throw err;
       }
 
@@ -192,7 +151,9 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
    * @param value - The value to assign
    */
   set(path: string, value: JSONValue) {
-    const pointer = new Pointer(this, path);
+    // This method takes no options, so the default limits apply
+    const context = new ResolutionContext();
+    const pointer = new Pointer(this, path, undefined, context);
     this.value = pointer.set(this.value, value);
   }
 
@@ -275,8 +236,13 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
    * @param value - The value to inspect
    * @returns
    */
-  static isExtended$Ref(value: unknown) {
-    return $Ref.is$Ref(value) && Object.keys(value).length > 1;
+  static isExtended$Ref(value: unknown, steps?: LookupSteps) {
+    if (!$Ref.is$Ref(value)) {
+      return false;
+    }
+    const count = Object.keys(value).length;
+    steps?.add(Math.floor(count / 64));
+    return count > 1;
   }
 
   /**
@@ -315,10 +281,10 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
     $ref: ReferenceObject,
     resolvedValue: unknown,
     options?: O,
-    budget?: PropertyBudget,
+    budget?: Budget,
   ): unknown {
     if (isObject(resolvedValue) && $Ref.isExtended$Ref($ref)) {
-      budget ??= new PropertyBudget("maxMergedProperties", options?.dereference?.maxMergedProperties);
+      budget ??= new Budget("maxMergedProperties", options?.dereference?.maxMergedProperties);
       const merged: Record<string, unknown> = {};
       for (const key of Object.keys($ref)) {
         if (key !== "$ref") {
@@ -355,7 +321,7 @@ function safelyDecodeURI(value: string): string {
   }
 }
 
-function deepMerge(target: unknown, source: Record<string, unknown>, budget: PropertyBudget): unknown {
+function deepMerge(target: unknown, source: Record<string, unknown>, budget: Budget): unknown {
   if (!isObject(target)) {
     return source;
   }
@@ -395,7 +361,7 @@ function deepMerge(target: unknown, source: Record<string, unknown>, budget: Pro
  */
 function cloneEnumerableProperties(
   value: Record<string, unknown>,
-  budget: PropertyBudget,
+  budget: Budget,
 ): Record<string, unknown> | unknown[] {
   const clone: Record<string, unknown> | unknown[] = Array.isArray(value) ? new Array<unknown>(value.length) : {};
 
@@ -406,7 +372,7 @@ function cloneEnumerableProperties(
   return clone;
 }
 
-function defineDataProperty(target: object, key: string, value: unknown, budget: PropertyBudget): void {
+function defineDataProperty(target: object, key: string, value: unknown, budget: Budget): void {
   budget.add();
   Object.defineProperty(target, key, {
     configurable: true,

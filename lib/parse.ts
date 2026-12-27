@@ -73,17 +73,24 @@ async function parse<S extends object = JSONSchema, O extends ParserOptions<S> =
       target.unmatched.set(path, target.sourcePath);
       return;
     }
-    const resolver = await readFile<S, O>(file, options, $refs, resolvers);
-    $ref.pathType = resolver.plugin.name;
-    const resolvedFile = Object.assign(file, { data: resolver.result });
+    const limits = $refs._limits;
+    const external = typeof target !== "string";
+    const load = async () => {
+      const resolver = await limits.waitFor(() => readFile<S, O>(file, options, $refs, resolvers));
+      if (external) {
+        limits.addData(resolver.result);
+      }
+      $ref.pathType = resolver.plugin.name;
+      const resolvedFile = Object.assign(file, { data: resolver.result });
 
-    const parser = await parseFile<S, O>(resolvedFile, options, $refs);
-    $ref.value = parser.result;
-    $ref.dynamicIdScope = usesDynamicIdScope($ref.value);
-    $ref.legacyIdScope = getSchemaIdMode($ref.value);
-    registerSchemaResources($refs, $ref.path, $ref.value, $ref.pathType, $ref.dynamicIdScope);
-
-    return parser.result;
+      const parser = await limits.waitFor(() => parseFile<S, O>(resolvedFile, options, $refs));
+      $ref.value = parser.result;
+      $ref.dynamicIdScope = usesDynamicIdScope($ref.value);
+      $ref.legacyIdScope = getSchemaIdMode($ref.value);
+      registerSchemaResources($refs, $ref.path, $ref.value, $ref.pathType, $ref.dynamicIdScope);
+      return parser.result;
+    };
+    return await (external ? limits.loadExternal(load) : load());
   } catch (err) {
     if (isHandledError(err)) {
       $ref.value = err;

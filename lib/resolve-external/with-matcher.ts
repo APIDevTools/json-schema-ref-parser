@@ -1,10 +1,11 @@
 import $Ref, { type ReferenceObject } from "../ref.js";
+import { type Budget, LookupSteps } from "../util/limits.js";
 import { isObject } from "../util/object.js";
 import Pointer, { hasOwnToken, slashKeys } from "../pointer.js";
 import parse from "../parse.js";
 import { resolveReferencePath } from "./reference-path.js";
 import * as url from "../util/url.js";
-import { isHandledError } from "../util/errors.js";
+import { isHandledError, isRecoverableError } from "../util/errors.js";
 import { countSharedScope, getSchemaBasePath, getSchemaIdMode, type LegacyIdScope } from "../util/schema-resources.js";
 import type $Refs from "../refs.js";
 import type { ExcludedPathMatcher, ParserOptions } from "../options.js";
@@ -121,7 +122,11 @@ function visitOccurrence<S extends object, O extends ParserOptions<S>>(
   scopeBase: string,
   path: string,
 ) {
+  const limits = context.$refs._limits;
+  limits.check();
   if (context.visited.has(value)) {
+    // Each child is matched at the new logical path before any further loads.
+    limits.steps.add(1 + Object.keys(value).length);
     context.sharedScopeChars = countSharedScope(context.sharedScopeChars, scopeBase, path);
   } else {
     context.visited.add(value);
@@ -219,46 +224,67 @@ async function crawlChildren<S extends object, O extends ParserOptions<S>>(
   context: ResolveContext<S, O>,
 ) {
   const value = occurrence.value;
-  await Promise.all(
-    Object.keys(value)
-      .filter((key) => key !== "$ref" || !$Ref.is$Ref(value))
-      .map(async (key) => {
-        const childPathFromRoot = Pointer.join(pathFromRoot, key);
-        if (occurrence.children) {
-          if (requiresChildPrecheck(occurrence, key) && context.excludedPathMatcher(childPathFromRoot, undefined)) {
-            markExcludedChildOrigins(occurrence, key, context);
-            return;
-          }
-        } else {
-          const descriptor = Object.getOwnPropertyDescriptor(value, key);
-          if (descriptor?.get && context.excludedPathMatcher(childPathFromRoot, undefined)) {
-            markExcludedChildOrigins(occurrence, key, context);
-            return;
-          }
+  await visitChildren(value, context, (key) => {
+    if (key === "$ref" && $Ref.is$Ref(value)) {
+      return;
+    }
+    const path = Pointer.join(pathFromRoot, key);
+    const precheck = occurrence.children
+      ? requiresChildPrecheck(occurrence, key)
+      : Object.getOwnPropertyDescriptor(value, key)?.get;
+    if (precheck && context.excludedPathMatcher(path, undefined)) {
+      markExcludedChildOrigins(occurrence, key, context);
+      return;
+    }
 
-          const childValue = value[key];
-          const child = locateChildValue(occurrence, key, childValue);
-          if (context.excludedPathMatcher(childPathFromRoot, childValue)) {
-            markExcludedChildOrigins(occurrence, key, context);
-            return;
-          }
+    const located = occurrence.children ? locateChild(occurrence, key) : undefined;
+    if (occurrence.children && !located) {
+      return;
+    }
+    const child = located ? located.value : value[key];
+    if (context.excludedPathMatcher(path, child)) {
+      markExcludedChildOrigins(occurrence, key, context);
+      return;
+    }
+    if (!isObject(child) || ArrayBuffer.isView(child)) {
+      return;
+    }
+    return crawlOccurrence(
+      located ?? locateChildValue(occurrence, key, child),
+      path,
+      activeObjects,
+      activeReferences,
+      context,
+      true,
+    );
+  });
+}
 
-          await crawlOccurrence(child, childPathFromRoot, activeObjects, activeReferences, context, true);
-          return;
+/** Match scalar properties synchronously and keep only a batch of child walks in flight. */
+async function visitChildren<S extends object, O extends ParserOptions<S>>(
+  value: object,
+  context: ResolveContext<S, O>,
+  visit: (key: string) => Promise<void> | undefined,
+) {
+  const tasks: Promise<void>[] = [];
+  try {
+    for (const key of Object.keys(value)) {
+      context.$refs._limits.check();
+      const task = visit(key);
+      if (task) {
+        tasks.push(task);
+        if (tasks.length === 32) {
+          await Promise.all(tasks);
+          tasks.length = 0;
         }
-
-        const child = locateChild(occurrence, key);
-        if (!child) {
-          return;
-        }
-        if (context.excludedPathMatcher(childPathFromRoot, child.value)) {
-          markExcludedChildOrigins(occurrence, key, context);
-          return;
-        }
-
-        await crawlOccurrence(child, childPathFromRoot, activeObjects, activeReferences, context, true);
-      }),
-  );
+      }
+    }
+  } catch (error) {
+    // A throwing matcher must not leave earlier async reads unobserved.
+    void Promise.allSettled(tasks);
+    throw error;
+  }
+  await Promise.all(tasks);
 }
 
 /** Resolves one reference and crawls its effective, origin-aware value at the same logical path. */
@@ -302,12 +328,19 @@ async function crawlReferenceOccurrence<S extends object, O extends ParserOption
     depth: (activeReferences?.depth ?? 0) + 1,
     ...(activeReferences ? { parent: activeReferences } : {}),
   };
-  const target = await selectTarget(resolvedPath, context, nextActiveReferences);
+  // Lookups run at the same time here, so each has its own free steps
+  const steps = new LookupSteps(context.$refs._limits.steps);
+  const target = await selectTarget(resolvedPath, context, nextActiveReferences, steps);
   if (!target || target instanceof PendingAlias) {
     return target ?? false;
   }
 
-  const effective = mergeReferenceOccurrence(source, target, context.options.dereference?.mergeKeys ?? true);
+  const effective = mergeReferenceOccurrence(
+    source,
+    target,
+    context.options.dereference?.mergeKeys ?? true,
+    context.$refs._limits.merges,
+  );
   await crawlOccurrence(effective, pathFromRoot, undefined, nextActiveReferences, context);
   return true;
 }
@@ -348,7 +381,7 @@ async function loadExternalDocument<S extends object, O extends ParserOptions<S>
       return true;
     })
     .catch((error: unknown) => {
-      if (!context.options.continueOnError || !isHandledError(error)) {
+      if (!context.options.continueOnError || !isRecoverableError(error)) {
         throw error;
       }
 
@@ -458,7 +491,7 @@ async function crawlPhysicalOccurrence<S extends object, O extends ParserOptions
   }
 
   tasks.push(
-    ...Object.keys(value).map(async (key) => {
+    visitChildren(value, context, (key) => {
       const childPath = Pointer.join(path, key);
       if (context.excludedPaths.has(childPath)) {
         return;
@@ -470,16 +503,13 @@ async function crawlPhysicalOccurrence<S extends object, O extends ParserOptions
       }
 
       const child = value[key];
-      if (isPhysicalPathExcluded(childPath, child, context)) {
+      if (isPhysicalPathExcluded(childPath, child, context) || !isObject(child) || ArrayBuffer.isView(child)) {
         return;
       }
 
       const childLegacyIdScope = getSchemaIdMode(child, legacyIdScope);
-      const childScopeBase =
-        dynamicIdScope && isObject(child) && !ArrayBuffer.isView(child)
-          ? getSchemaBasePath(scopeBase, child, childLegacyIdScope)
-          : scopeBase;
-      await crawlPhysicalOccurrence(
+      const childScopeBase = dynamicIdScope ? getSchemaBasePath(scopeBase, child, childLegacyIdScope) : scopeBase;
+      return crawlPhysicalOccurrence(
         child,
         childPath,
         childScopeBase,
@@ -536,6 +566,7 @@ async function selectTarget<S extends object, O extends ParserOptions<S>>(
   resolvedPath: string,
   context: ResolveContext<S, O>,
   activeReferences: ReferenceChain,
+  steps: LookupSteps,
 ): Promise<LocatedValue | PendingAlias | undefined> {
   const documentPath = url.stripHash(resolvedPath);
   const ref = context.$refs._get$Ref(documentPath);
@@ -567,10 +598,12 @@ async function selectTarget<S extends object, O extends ParserOptions<S>>(
   } catch {
     return;
   }
+  context.$refs._limits.check();
+  steps.pointer(resolvedPath, tokens);
 
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
-    const followed = await followIntermediateReferences(current, token, context, activeReferences);
+    const followed = await followIntermediateReferences(current, token, context, activeReferences, steps);
     if (!followed || followed instanceof PendingAlias) {
       return followed;
     }
@@ -579,7 +612,7 @@ async function selectTarget<S extends object, O extends ParserOptions<S>>(
     let child = locateChild(current, token);
     if (child?.value === undefined) {
       child = undefined;
-      for (const { key, end } of slashKeys(current.value, tokens, index)) {
+      for (const { key, end } of slashKeys(current.value, tokens, index, steps)) {
         const joinedChild = locateChild(current, key);
         if (joinedChild?.value !== undefined) {
           child = joinedChild;
@@ -603,12 +636,14 @@ async function followIntermediateReferences<S extends object, O extends ParserOp
   nextToken: string,
   context: ResolveContext<S, O>,
   activeReferences: ReferenceChain,
+  steps: LookupSteps,
 ): Promise<LocatedValue | PendingAlias | undefined> {
   let current = initial;
   let referenceChain = activeReferences;
 
   while ($Ref.isAllowed$Ref(current.value, context.options)) {
     const reference = current.value;
+    steps.add(Math.floor(Object.keys(reference).length / 64));
     const referenceLocation = current.referenceLocation || current;
     ensureLocationMetadata(referenceLocation);
     const external = $Ref.isExternal$Ref(reference);
@@ -645,7 +680,7 @@ async function followIntermediateReferences<S extends object, O extends ParserOp
       depth: referenceChain.depth + 1,
       parent: referenceChain,
     };
-    const target = await selectTarget(resolvedPath, context, nextReferenceChain);
+    const target = await selectTarget(resolvedPath, context, nextReferenceChain, steps);
     if (!target || target instanceof PendingAlias) {
       return target;
     }
@@ -654,7 +689,12 @@ async function followIntermediateReferences<S extends object, O extends ParserOp
     if (!isObject(target.value) && Object.hasOwn(reference, nextToken)) {
       return current;
     }
-    current = mergeReferenceOccurrence(current, target, context.options.dereference?.mergeKeys ?? true);
+    current = mergeReferenceOccurrence(
+      current,
+      target,
+      context.options.dereference?.mergeKeys ?? true,
+      context.$refs._limits.merges,
+    );
     referenceChain = nextReferenceChain;
   }
 
@@ -662,12 +702,17 @@ async function followIntermediateReferences<S extends object, O extends ParserOp
 }
 
 /** Builds the same effective value as dereference, retaining a URI origin for every child. */
-function mergeReferenceOccurrence(source: LocatedValue, target: LocatedValue, mergeKeys: boolean): LocatedValue {
+function mergeReferenceOccurrence(
+  source: LocatedValue,
+  target: LocatedValue,
+  mergeKeys: boolean,
+  budget: Budget,
+): LocatedValue {
   if (!hasObjectValue(source) || !$Ref.isExtended$Ref(source.value) || !hasObjectValue(target)) {
     return target;
   }
 
-  return mergeLocatedObjects(target, source, mergeKeys, true, undefined);
+  return mergeLocatedObjects(target, source, mergeKeys, true, undefined, budget);
 }
 
 function mergeLocatedObjects(
@@ -676,6 +721,7 @@ function mergeLocatedObjects(
   mergeKeys: boolean,
   ignoreSourceRef: boolean,
   activeMerges: MergeChain | undefined,
+  budget: Budget,
 ): LocatedValue {
   const targetObject = target.value;
   const sourceObject = source.value;
@@ -712,6 +758,7 @@ function mergeLocatedObjects(
   const sourceKeys = new Set(Object.keys(sourceObject).filter((key) => !(ignoreSourceRef && key === "$ref")));
   const targetKeys = new Set(Object.keys(targetObject));
   const keys = new Set([...sourceKeys, ...targetKeys]);
+  budget.add(keys.size);
   for (const key of keys) {
     const resolveChild = () => {
       const sourceChild = sourceKeys.has(key) ? locateChild(source, key) : undefined;
@@ -723,7 +770,7 @@ function mergeLocatedObjects(
         const targetChild = locateChild(target, key);
         child =
           targetChild && hasObjectValue(targetChild)
-            ? mergeLocatedObjects(targetChild, sourceChild, true, false, nextActiveMerges)
+            ? mergeLocatedObjects(targetChild, sourceChild, true, false, nextActiveMerges, budget)
             : sourceChild;
       } else {
         child = sourceChild;

@@ -113,6 +113,13 @@ export async function run<
     runNextPlugin();
 
     function runNextPlugin() {
+      // Rejection from a plugin can arrive after the caller has timed out.
+      // Don't start another read or parse on behalf of an expired operation.
+      try {
+        $refs._limits.check();
+      } catch (error) {
+        return reject(error);
+      }
       const plugin = plugins[index++];
       if (!plugin) {
         // There are no more functions, so re-throw the last error

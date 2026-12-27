@@ -39,7 +39,8 @@ export const parse = (u: string | URL) => new URL(u);
  * @returns
  */
 export function resolve(from: string, to: string) {
-  const base = normalizePathSeparators(from);
+  // A fragment of the base is never inherited, and can be long.
+  const base = normalizePathSeparators(stripHash(from));
   const reference = normalizePathSeparators(to);
   const resolvedUrl = new URL(reference, new URL(base, relativeOrigin));
   const endSpaces = to.slice(to.trimEnd().length);

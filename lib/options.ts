@@ -122,11 +122,23 @@ export interface DereferenceOptions {
 
   /**
    * Maximum number of properties copied when merging references with sibling
-   * keys in one dereference operation. Exceeding it throws a RangeError.
+   * keys or preserving recursive bundle targets across one operation.
+   * Exceeding it throws a RangeError.
    *
    * Default: 1,000,000
    */
   maxMergedProperties?: number;
+
+  /**
+   * Maximum work repeated across paths or URI scopes in one parser operation
+   * or one standalone lookup in `$refs`. Includes revisited properties and
+   * sibling merges. Each lookup has an allowance of 50 hops or tokens, shared
+   * with nested lookups. Each additional hop or token costs ten steps.
+   * Exceeding the limit throws a RangeError.
+   *
+   * Default: 1,000,000
+   */
+  maxReferenceSteps?: number;
 
   /**
    * Maximum number of properties copied across all reference clones in one
@@ -136,6 +148,13 @@ export interface DereferenceOptions {
    * Default: 1,000,000
    */
   maxClonedProperties?: number;
+
+  /**
+   * Total string and binary data copied by cloneReferences. Count UTF-16 keys
+   * and string values, and each binary backing store once per clone.
+   * Default: 64 MiB.
+   */
+  maxClonedBytes?: number;
 
   /**
    * Whether to create independent clones of each `$ref` target value instead of
@@ -234,8 +253,22 @@ export interface $RefParserOptions<S extends object = JSONSchema> {
   mutateInputSchema?: boolean;
 
   /**
-   * The maximum amount of time (in milliseconds) that JSON Schema $Ref Parser will spend dereferencing a single schema.
-   * It will throw a timeout error if the operation takes longer than this.
+   * Maximum number of distinct external documents read per operation.
+   * The root document and cached references are excluded. Default: 256.
+   */
+  maxExternalDocuments?: number;
+
+  /**
+   * Total bytes of text and binary data returned by external resolvers before
+   * parsing, including object keys and values in pre-parsed documents.
+   * Strings count as two bytes per UTF-16 code unit. Default: 100 MiB.
+   */
+  maxExternalBytes?: number;
+
+  /**
+   * Time limit in milliseconds for the whole operation, including loading,
+   * parsing, resolving and any subsequent bundling or dereferencing.
+   * Disabled by default.
    */
   timeoutMs?: number;
 }

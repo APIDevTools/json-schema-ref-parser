@@ -1,4 +1,5 @@
 import { getSchemaBasePath, getSchemaIdMode, type LegacyIdScope } from "./schema-resources.js";
+import type { LookupSteps } from "./limits.js";
 import { isObject } from "./object.js";
 import { encodePointerToken } from "./url.js";
 
@@ -11,7 +12,7 @@ export interface ReferenceLocation {
   scopeBase: string;
   dynamicIdScope: boolean;
   legacyIdScope: LegacyIdScope;
-  child?: (key: string, value: unknown) => ReferenceLocation;
+  child?: (key: string, value: unknown, steps?: LookupSteps) => ReferenceLocation;
 }
 
 // Metadata belongs to a parser's reference registry, never to the user's schema.
@@ -43,9 +44,15 @@ export function getReferenceLocation(owner: object, value: unknown): ReferenceLo
   return isObject(value) ? mergedLocations.get(owner)?.get(value) : undefined;
 }
 
-export function locateChild(owner: object, parent: ReferenceLocation, key: string, value: unknown): ReferenceLocation {
+export function locateChild(
+  owner: object,
+  parent: ReferenceLocation,
+  key: string,
+  value: unknown,
+  steps?: LookupSteps,
+): ReferenceLocation {
   if (parent.child) {
-    return parent.child(key, value);
+    return parent.child(key, value, steps);
   }
 
   const known = getReferenceLocation(owner, value);
@@ -88,28 +95,37 @@ export function locateMergedValue(
   const location: ReferenceLocation = {
     ...referenceOrigin,
     value,
-    child(key, childValue) {
+    child(key, childValue, steps) {
       const fromSource = (!ignoreSourceRef || key !== "$ref") && Object.hasOwn(sourceObject, key);
+      // The first merge has already paid for its properties. Forwarding through
+      // earlier merges requires additional lookups in the current operation.
+      if ((fromSource ? source : target).child) {
+        steps?.add(1);
+      }
       if (!fromSource) {
-        return locateChild(owner, target, key, childValue);
+        return locateChild(owner, target, key, childValue, steps);
       }
 
       if (!mergeKeys || !isObject(childValue)) {
-        return locateChild(owner, source, key, childValue);
+        return locateChild(owner, source, key, childValue, steps);
       }
 
       const sourceValue = sourceObject[key];
-      const sourceChild = locateChild(owner, source, key, sourceValue);
+      const sourceChild = locateChild(owner, source, key, sourceValue, steps);
       if (!isObject(sourceValue) || Array.isArray(sourceValue)) {
         return { ...sourceChild, value: childValue };
       }
       const targetValue = Object.hasOwn(targetObject, key) ? targetObject[key] : undefined;
       if (isObject(targetValue) && !Array.isArray(targetValue)) {
         const known = getReferenceLocation(owner, childValue);
-        return (
-          known ||
-          locateMergedValue(owner, childValue, locateChild(owner, target, key, targetValue), sourceChild, true, false)
-        );
+        if (known) {
+          return known;
+        }
+        if (target.child) {
+          steps?.add(1);
+        }
+        const targetChild = locateChild(owner, target, key, targetValue, steps);
+        return locateMergedValue(owner, childValue, targetChild, sourceChild, true, false);
       }
 
       return { ...sourceChild, value: childValue };

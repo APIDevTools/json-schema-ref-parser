@@ -46,6 +46,18 @@ $RefParser.dereference("my-schema.yaml", {
 });
 ```
 
+## Operation limits
+
+Set these options at the top level, alongside `resolve` and `dereference`. Each parser call starts with fresh limits. A call to `bundle()` or `dereference()` shares them with its parsing and resolution phases.
+
+- `maxExternalDocuments` defaults to 256. It limits the number of external documents requested. The root document, cached fragments and known resource aliases do not count. Distinct query strings can return different documents and count separately. Up to eight external documents load concurrently.
+- `maxExternalBytes` defaults to 100 MiB. It limits the total text and binary data returned by external resolvers before parsing. Strings count as two bytes per UTF-16 code unit. For resolvers that return objects, the parser counts enumerable own keys, string data properties and binary buffers once per object graph. The HTTP resolver's `maxContentLength` still limits each response individually.
+- `timeoutMs` sets a deadline in milliseconds for the whole call. It defaults to disabled. The parser stops waiting for asynchronous plugins at the deadline and checks elapsed time during traversal. A synchronous callback must return before the parser can check the time again. A plugin that has already started may continue its own work after the parser stops waiting.
+
+Exceeding a size or work limit throws a `RangeError`. A timeout throws a `TimeoutError` with code `ETIMEOUT`. These errors stop processing even with `continueOnError: true`.
+
+The parser also limits the combined length of expanded schema identifiers to 5,000,000 characters per call. Relative identifiers count at their full resolved length. Shared objects visited under different base URIs have a separate limit of 5,000,000 characters for their additional paths and bases per traversal.
+
 ## `parse` Options
 
 The `parse` options determine how different types of files will be parsed.
@@ -76,7 +88,7 @@ JSON Schema $Ref Parser comes with built-in support for HTTP and HTTPS, as well 
 | `http.timeout`                | `number`                                           | The amount of time (in milliseconds) to wait for a response from the server when downloading files. The default is 60 seconds.                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `http.redirects`              | `number`                                           | The maximum number of HTTP redirects to follow per file. The default is 5. To disable automatic following of redirects, set this to zero.                                                                                                                                                                                                                                                                                                                                                                                       |
 | `http.withCredentials`        | `boolean`                                          | Set this to `true` if you're downloading files from a CORS-enabled server that requires authentication                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `http.maxContentLength`       | `number`                                           | The maximum size (in bytes) of a downloaded file, including its decompressed contents. With `safeUrlResolver` enabled in Node.js, the encoded body and each intermediate decoding stage are also limited. Larger responses are rejected. The default is 50 MiB. |
+| `http.maxContentLength`       | `number`                                           | The maximum size (in bytes) of a downloaded file, including its decompressed contents. With `safeUrlResolver` enabled in Node.js, the encoded body and each intermediate decoding stage are also limited. Larger responses are rejected. The default is 50 MiB.                                                                                                                                                                                                                                                                 |
 
 In Node.js, a schema loaded from an HTTP(S) URL cannot reference a local file, even when another schema has already loaded the file. This also applies to a schema object supplied with an HTTP(S) retrieval URL. A canonical `$id` changes the base for resolving references. The retrieval URL determines whether the document is remote. Resources embedded in a remote document can still refer to each other by canonical ID.
 
@@ -105,5 +117,7 @@ The `dereference` options control how JSON Schema $Ref Parser will dereference `
 Set these options under `dereference`. Exceeding a limit throws a `RangeError`.
 
 - `maxDepth` defaults to 500. It limits nested traversal during dereferencing and reference chains during both dereferencing and bundling. Reusing an already resolved chain still counts its original hops.
-- `maxMergedProperties` defaults to 1,000,000. It limits how many properties a dereference operation copies when merging references with sibling keys.
+- `maxMergedProperties` defaults to 1,000,000. It counts properties copied by sibling merges, including merges made while matching exclusions or bundling recursive targets.
+- `maxReferenceSteps` defaults to 1,000,000. It limits repeated work when the result depends on the current path. A lookup gets an allowance of 50 reference hops or pointer tokens before each additional hop or token costs ten steps. Nested lookups share that allowance. Long paths, property name scans, repeated visits to shared objects and repeated merges also count. Standalone `$refs.get()`, `$refs.exists()` and `$refs.set()` calls each get a fresh limit. Pass options directly to `get()` or `exists()` to customize it, as in `$refs.get(path, { dereference: { maxReferenceSteps: 50000 } })`.
 - `maxClonedProperties` defaults to 1,000,000. It applies when `cloneReferences: true` requests independent copies of reference targets. A shared object counts once within each copy. The total resets on the next dereference call.
+- `maxClonedBytes` defaults to 64 MiB. With `cloneReferences: true`, this limits the total size of the keys, strings and binary data to copy. Each clone counts two bytes per UTF-16 code unit and the full backing buffer of each typed array. Multiple views of the same buffer count once per clone.
