@@ -27,7 +27,10 @@ const urlDecodePatterns: [RegExp, string][] = [
   [/%23/gi, "#"],
   [/%24/gi, "$"],
   [/%26/gi, "&"],
+  [/%2B/gi, "+"],
   [/%2C/gi, ","],
+  [/%3B/gi, ";"],
+  [/%3D/gi, "="],
   [/%3F/gi, "?"],
   [/%40/gi, "@"],
 ];

@@ -222,6 +222,14 @@ describe("Round-trip special characters in filesystem paths", () => {
     vi.restoreAllMocks();
   });
 
+  it("should decode percent-encoded sub-delimiters in file names exactly once", () => {
+    const name = "C++;v=1.json";
+    const encoded = encodeURIComponent(name);
+    expect($url.toFileSystemPath(`file:///schemas/${encoded}`)).to.equal(`/schemas/${name}`);
+    expect($url.toFileSystemPath(`file:///schemas/${encodeURIComponent(encoded)}`)).to.equal(`/schemas/${encoded}`);
+    expect($url.toFileSystemPath("/schemas/C%2b%2b%3bv%3d1.json")).to.equal(`/schemas/${name}`);
+  });
+
   it("should round-trip a literal question mark", () => {
     const original = "/a/random/Path/defs?1.json";
     const encoded = $url.fromFileSystemPath(original);
