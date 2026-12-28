@@ -7,11 +7,14 @@ const forwardSlashPattern = /\//g;
 const protocolPattern = /^([a-z][a-z0-9+.-]+):/i;
 const jsonPointerSlash = /~1/g;
 const jsonPointerTilde = /~0/g;
+const escapedToken = /[%~/]/;
+const needsFragmentEncoding = /[^\w$./%~-]/;
 
 import { isWindows } from "./is-windows.js";
 
 const isAbsoluteWin32Path = /^[a-zA-Z]:[\\/]/;
 const relativeOrigin = "https://relative.invalid";
+const absoluteAuthority = /^[a-z][a-z0-9+.-]*:\/\/[a-z0-9]/i;
 
 // RegExp patterns to URL-encode special characters in local filesystem paths
 const urlEncodePatterns: [RegExp, string][] = [
@@ -42,7 +45,9 @@ export function resolve(from: string, to: string) {
   // A fragment of the base is never inherited, and can be long.
   const base = normalizePathSeparators(stripHash(from));
   const reference = normalizePathSeparators(to);
-  const resolvedUrl = new URL(reference, new URL(base, relativeOrigin));
+  // An absolute URL with an authority is already a usable base. Local paths,
+  // protocol-relative URLs and opaque identifiers still take the general path.
+  const resolvedUrl = new URL(reference, absoluteAuthority.test(base) ? base : new URL(base, relativeOrigin));
   const endSpaces = to.slice(to.trimEnd().length);
   // Strip only an inherited origin. An explicit URL can name any host,
   // including the one used to resolve local paths.
@@ -51,6 +56,45 @@ export function resolve(from: string, to: string) {
     return pathname + search + hash + endSpaces;
   }
   return resolvedUrl.toString() + endSpaces;
+}
+
+/**
+ * References in one document commonly differ only in their fragment. Reuse
+ * the URL parser's document prefix for plain pointer characters, which the
+ * parser leaves unchanged. Keep only the last pair, never a graph of URLs.
+ */
+export class ReferenceUrlResolver {
+  private base?: string;
+  private reference = "";
+  private resolved = "";
+  private document: string | undefined;
+  private prefix = "";
+
+  resolve(base: string, reference: string) {
+    base = stripHash(base);
+    if (base === this.base) {
+      if (reference === this.reference) {
+        return this.resolved;
+      }
+      if (this.document !== undefined && reference.slice(0, this.document.length) === this.document) {
+        const fragment = reference.slice(this.document.length);
+        if (fragment && !needsFragmentEncoding.test(fragment)) {
+          return this.prefix === this.document ? reference : this.prefix + fragment;
+        }
+      }
+    }
+
+    const resolved = resolve(base, reference);
+    if (base.length + reference.length <= 4096) {
+      this.base = base;
+      this.reference = reference;
+      this.resolved = resolved;
+      const hash = reference.indexOf("#");
+      this.document = hash < 0 ? undefined : reference.slice(0, hash + 1);
+      this.prefix = hash < 0 ? "" : stripHash(resolved) + "#";
+    }
+    return resolved;
+  }
 }
 
 function hasSchemeOrAuthority(value: string) {
@@ -90,7 +134,7 @@ export function safeDecodeURIComponent(value: string): string {
 
 /** Escape a JSON Pointer token, including literal percent signs that would otherwise be URI-decoded. */
 export function encodePointerToken(token: string): string {
-  return /[%~/]/.test(token) ? token.replace(/%/g, "%25").replace(/~/g, "~0").replace(/\//g, "~1") : token;
+  return escapedToken.test(token) ? token.replace(/%/g, "%25").replace(/~/g, "~0").replace(/\//g, "~1") : token;
 }
 
 /**

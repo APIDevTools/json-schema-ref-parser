@@ -17,6 +17,25 @@ function nestedPointers() {
 }
 
 describe("reference work per operation", () => {
+  it("counts the final check of long direct bundle pointers", async () => {
+    const path = Array.from({ length: 50 }, () => "a");
+    const target = path.reduce<object>((value, key) => ({ [key]: value }), { type: "string" });
+    const schema = { ...target, item: { $ref: "#/" + path.join("/") } };
+    const run = (maxReferenceSteps: number) =>
+      $RefParser.bundle(root, schema, { mutateInputSchema: false, dereference: { maxReferenceSteps } });
+    // Both the original lookup and the final pointer walk exceed the free allowance by one token.
+    await expect(run(19)).rejects.toThrow(/maxReferenceSteps/);
+    await expect(run(20)).resolves.toEqual(schema);
+  });
+
+  it("reports the escaped path when a scalar exceeds maxDepth", async () => {
+    const schema = { nested: { "a/b~%": false } };
+    await expect($RefParser.dereference(schema, { dereference: { maxDepth: 1 } })).rejects.toThrow(
+      "Maximum dereference depth (1) exceeded at #/nested/a~1b~0%25",
+    );
+    await expect($RefParser.dereference(schema, { dereference: { maxDepth: 2 } })).resolves.toBe(schema);
+  });
+
   it("counts long URI bases before returning a cached dereference", async () => {
     const schema = {
       $id: "https://schemas.example/" + "a".repeat(1024),

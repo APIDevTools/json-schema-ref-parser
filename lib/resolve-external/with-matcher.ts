@@ -14,14 +14,15 @@ import type $RefParser from "../index.js";
 interface LocatedValue<T = unknown> {
   value: T;
   path: string;
-  originPaths: readonly string[];
+  /** Unmerged occurrences already have their sole origin in path. */
+  originPaths?: readonly string[] | undefined;
   scopeBase: string;
   dynamicIdScope: boolean;
   legacyIdScope: LegacyIdScope;
   children?: Map<string, LocatedValue | DeferredChild>;
   referenceLocation?: LocatedValue;
   owner?: LocatedValue;
-  resolveMetadata?: () => void;
+  metadataSource?: LocatedValue | undefined;
 }
 
 type LocatedObject = LocatedValue<Record<string, unknown>>;
@@ -37,20 +38,20 @@ interface DeferredChild {
 
 interface ObjectChain {
   value: object;
-  parent?: ObjectChain;
+  parent: ObjectChain | undefined;
 }
 
 interface ReferenceChain {
   path: string;
   depth: number;
-  parent?: ReferenceChain;
+  parent: ReferenceChain | undefined;
 }
 
 interface MergeChain {
   target: object;
   source: object;
   value: LocatedValue;
-  parent?: MergeChain;
+  parent: MergeChain | undefined;
 }
 
 interface ResolveContext<S extends object, O extends ParserOptions<S>> {
@@ -101,7 +102,6 @@ export default async function resolveExternalWithMatcher<S extends object, O ext
     {
       value: parser.schema,
       path: rootPath + "#",
-      originPaths: [rootPath + "#"],
       scopeBase: rootScopeBase,
       dynamicIdScope: root.dynamicIdScope,
       legacyIdScope: root.legacyIdScope,
@@ -189,7 +189,7 @@ async function crawlOccurrence<S extends object, O extends ParserOptions<S>>(
   ensureLocationMetadata(occurrence);
   visitOccurrence(context, value, occurrence.scopeBase, pathFromRoot);
 
-  const nextActiveObjects: ObjectChain = { value, ...(activeObjects ? { parent: activeObjects } : {}) };
+  const nextActiveObjects: ObjectChain = { value, parent: activeObjects };
   if ($Ref.isAllowed$Ref(value, context.options)) {
     const traversed = await crawlReferenceOccurrence(occurrence, value, pathFromRoot, activeReferences, context);
     if (traversed instanceof PendingAlias) {
@@ -326,7 +326,7 @@ async function crawlReferenceOccurrence<S extends object, O extends ParserOption
   const nextActiveReferences: ReferenceChain = {
     path: resolvedPath,
     depth: (activeReferences?.depth ?? 0) + 1,
-    ...(activeReferences ? { parent: activeReferences } : {}),
+    parent: activeReferences,
   };
   // Lookups run at the same time here, so each has its own free steps
   const steps = new LookupSteps(context.$refs._limits.steps);
@@ -471,10 +471,7 @@ async function crawlPhysicalOccurrence<S extends object, O extends ParserOptions
   }
 
   visitOccurrence(context, value, scopeBase, path);
-  const nextActiveObjects: ObjectChain = {
-    value,
-    ...(activeObjects ? { parent: activeObjects } : {}),
-  };
+  const nextActiveObjects: ObjectChain = { value, parent: activeObjects };
   const tasks: Promise<unknown>[] = [];
   if ($Ref.isExternal$Ref(value)) {
     const reference = value;
@@ -542,7 +539,7 @@ function markExcludedOrigins<S extends object, O extends ParserOptions<S>>(
   target: LocatedValue,
   context: ResolveContext<S, O>,
 ) {
-  for (const path of target.originPaths) {
+  for (const path of target.originPaths ?? [target.path]) {
     context.excludedPaths.add(normalizePhysicalPath(path));
   }
 }
@@ -552,7 +549,7 @@ function markExcludedChildOrigins<S extends object, O extends ParserOptions<S>>(
   key: string,
   context: ResolveContext<S, O>,
 ) {
-  for (const path of parent.originPaths) {
+  for (const path of parent.originPaths ?? [parent.path]) {
     context.excludedPaths.add(Pointer.join(path, key));
   }
 }
@@ -581,7 +578,6 @@ async function selectTarget<S extends object, O extends ParserOptions<S>>(
   let current: LocatedValue = {
     value: ref.value,
     path: physicalPath,
-    originPaths: [physicalPath],
     scopeBase: ref.path,
     dynamicIdScope: ref.dynamicIdScope,
     legacyIdScope: ref.legacyIdScope,
@@ -589,7 +585,7 @@ async function selectTarget<S extends object, O extends ParserOptions<S>>(
   const isAlias = context.$refs._aliases[documentPath] === ref;
   if (current.dynamicIdScope && !isAlias) {
     current.legacyIdScope = getSchemaIdMode(current.value, current.legacyIdScope);
-    current.scopeBase = getSchemaBasePath(current.scopeBase, current.value);
+    current.scopeBase = getSchemaBasePath(current.scopeBase, current.value, undefined, context.$refs);
   }
 
   let tokens: string[];
@@ -741,23 +737,24 @@ function mergeLocatedObjects(
     dynamicIdScope: target.dynamicIdScope,
     legacyIdScope: target.legacyIdScope,
     children,
-    resolveMetadata() {
-      ensureLocationMetadata(target);
-      merged.scopeBase = target.scopeBase;
-      merged.dynamicIdScope = target.dynamicIdScope;
-      merged.legacyIdScope = target.legacyIdScope;
-    },
+    metadataSource: target,
   };
   const nextActiveMerges: MergeChain = {
     target: targetObject,
     source: sourceObject,
     value: merged,
-    ...(activeMerges ? { parent: activeMerges } : {}),
+    parent: activeMerges,
   };
 
-  const sourceKeys = new Set(Object.keys(sourceObject).filter((key) => !(ignoreSourceRef && key === "$ref")));
+  const sourceKeys = new Set(Object.keys(sourceObject));
+  if (ignoreSourceRef) {
+    sourceKeys.delete("$ref");
+  }
   const targetKeys = new Set(Object.keys(targetObject));
-  const keys = new Set([...sourceKeys, ...targetKeys]);
+  const keys = new Set(sourceKeys);
+  for (const key of targetKeys) {
+    keys.add(key);
+  }
   budget.add(keys.size);
   for (const key of keys) {
     const resolveChild = () => {
@@ -826,36 +823,44 @@ function locateChild(parent: LocatedValue, key: string): LocatedValue | undefine
 }
 
 function locateChildValue(parent: LocatedValue, key: string, childValue: unknown): LocatedValue {
-  const child: LocatedValue = {
+  return {
     value: childValue,
     path: Pointer.join(parent.path, key),
-    originPaths: parent.originPaths.map((path) => Pointer.join(path, key)),
+    originPaths: parent.originPaths?.map((path) => Pointer.join(path, key)),
     scopeBase: parent.scopeBase,
     dynamicIdScope: parent.dynamicIdScope,
     legacyIdScope: parent.legacyIdScope,
     owner: parent,
-    resolveMetadata() {
-      ensureLocationMetadata(parent);
-      const childLegacyIdScope = getSchemaIdMode(childValue, parent.legacyIdScope);
-      child.legacyIdScope = childLegacyIdScope;
-      child.scopeBase =
-        parent.dynamicIdScope && isObject(childValue) && !ArrayBuffer.isView(childValue)
-          ? getSchemaBasePath(parent.scopeBase, childValue, childLegacyIdScope)
-          : parent.scopeBase;
-    },
+    metadataSource: parent,
   };
-  return child;
 }
 
 function mergeOriginPaths(target: LocatedValue, source: LocatedValue) {
-  return [...new Set([...target.originPaths, ...source.originPaths])];
+  const paths = new Set(target.originPaths ?? [target.path]);
+  for (const path of source.originPaths ?? [source.path]) {
+    paths.add(path);
+  }
+  return [...paths];
 }
 
-function ensureLocationMetadata(value: LocatedValue) {
-  const resolveMetadata = value.resolveMetadata;
-  if (resolveMetadata) {
-    delete value.resolveMetadata;
-    resolveMetadata();
+/** Resolve identifiers only after the matcher has accepted the occurrence. */
+function ensureLocationMetadata(location: LocatedValue) {
+  const source = location.metadataSource;
+  if (!source) {
+    return;
+  }
+  location.metadataSource = undefined;
+  ensureLocationMetadata(source);
+  location.dynamicIdScope = source.dynamicIdScope;
+  location.scopeBase = source.scopeBase;
+  location.legacyIdScope = source.legacyIdScope;
+  // A merge inherits the target's scope. An authored child may introduce its own.
+  if (location.owner) {
+    const child = location.value;
+    location.legacyIdScope = getSchemaIdMode(child, source.legacyIdScope);
+    if (source.dynamicIdScope && isObject(child) && !ArrayBuffer.isView(child)) {
+      location.scopeBase = getSchemaBasePath(source.scopeBase, child, location.legacyIdScope);
+    }
   }
 }
 

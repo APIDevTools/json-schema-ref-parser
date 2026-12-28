@@ -122,13 +122,15 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
     obj: unknown,
     options?: O,
     pathFromRoot?: string,
-    visitedRefPaths = new Set<string>(),
+    visitedRefPaths?: Set<string>,
     resolveFinalReference = true,
   ): LocatedPointer<S, O> {
     this.context?.limits.check();
     const tokens = Pointer.parse(this.path, this.originalPath);
-    const found: string[] = [];
-    if (visitedRefPaths.size === 0) {
+    // The successfully walked path is a prefix of tokens unless a legacy
+    // slash-key lookup consumed several tokens as a single property.
+    let found: string[] | undefined;
+    if (!visitedRefPaths?.size) {
       this.context?.startLookup();
     }
     // Paths, lists of names, and siblings of a reference only count when there is much to read.
@@ -147,17 +149,17 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
       // $ref: "#/$defs/Foo" and $defs: { Foo: {...} } as siblings.
       const wasCircular = this.circular;
       const wasChainCircular = this.chainCircular;
-      const isExtendedRef = $Ref.isExtended$Ref(this.value, this.context?.lookup);
-      if (resolveIf$Ref(this, options, tokens[i], pathFromRoot, visitedRefPaths)) {
-        // The $ref path has changed, so append the remaining tokens to the path
-        this.context?.lookup.add(Math.floor((tokens.length - i) / 32));
-        this.path = Pointer.join(this.path, tokens.slice(i));
-      } else if (isExtendedRef) {
-        // resolveIf$Ref set circular=true on an extended $ref during token walking.
-        // Since we still have tokens to process, the object should be walked by its
-        // properties, not treated as a circular self-reference.
-        this.circular = wasCircular;
-        this.chainCircular = wasChainCircular;
+      if ($Ref.is$Ref(this.value)) {
+        const isExtendedRef = $Ref.isExtended$Ref(this.value, this.context?.lookup);
+        if (resolveIf$Ref(this, options, tokens[i], pathFromRoot, visitedRefPaths)) {
+          // The $ref path has changed, so append the remaining tokens to the path
+          this.context?.lookup.add(Math.floor((tokens.length - i) / 32));
+          this.path = Pointer.join(this.path, tokens.slice(i));
+        } else if (isExtendedRef) {
+          // An extended $ref may have its own addressable sibling properties.
+          this.circular = wasCircular;
+          this.chainCircular = wasChainCircular;
+        }
       }
 
       const token = tokens[i];
@@ -168,7 +170,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
 
         const path = this.$ref.path || "";
         const targetRef = this.path.replace(path, "");
-        const targetFound = Pointer.join("", found);
+        const targetFound = Pointer.join("", found ?? tokens.slice(0, i));
         const parentPath = pathFromRoot?.replace(path, "");
 
         throw new MissingPointerError(token, safelyDecodeURI(this.originalPath), targetRef, targetFound, parentPath);
@@ -179,6 +181,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
           ({ key }) => hasOwnToken(parent, key) && parent[key] !== undefined,
         );
         if (match && hasOwnToken(parent, match.key)) {
+          found ??= tokens.slice(0, i);
           this.value = parent[match.key];
           this.setLocation(locateChild(this.$ref.$refs, this.location, match.key, this.value, this.context?.lookup));
           i = match.end;
@@ -191,7 +194,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
         const path = this.$ref.path || "";
 
         const targetRef = this.path.replace(path, "");
-        const targetFound = Pointer.join("", found);
+        const targetFound = Pointer.join("", found ?? tokens.slice(0, i));
         const parentPath = pathFromRoot?.replace(path, "");
 
         throw new MissingPointerError(token, safelyDecodeURI(this.originalPath), targetRef, targetFound, parentPath);
@@ -205,7 +208,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
       }
 
       this.chainCircular = wasChainCircular;
-      found.push(token);
+      found?.push(token);
       this.setLocation(locateChild(this.$ref.$refs, this.location, token, this.value, this.context?.lookup));
     }
 
@@ -277,7 +280,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
     this.value = unwrapOrThrow(obj);
     if (this.$ref.dynamicIdScope && !isAliasedResource(this.$ref)) {
       this.legacyIdScope = getSchemaIdMode(this.value, this.legacyIdScope);
-      this.scopeBase = getSchemaBasePath(this.scopeBase, this.value);
+      this.scopeBase = getSchemaBasePath(this.scopeBase, this.value, undefined, this.$ref.$refs);
     }
     this.setLocation(
       getReferenceLocation(this.$ref.$refs, this.value) || {
@@ -342,7 +345,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
    */
   static join(base: string, tokens: string | string[]) {
     // Ensure that the base path contains a hash
-    if (base.indexOf("#") === -1) {
+    if (base[0] !== "#" && !base.includes("#")) {
       base += "#";
     }
 

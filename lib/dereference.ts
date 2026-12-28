@@ -34,8 +34,18 @@ interface Dereferenced {
   value: unknown;
 }
 
+// A reference with siblings may be merged before its containing object is
+// crawled. Track the cost of that visit independently of its circular state.
+const enum Visit {
+  Counted = 1,
+  Processed = 2,
+  Circular = 4,
+}
+
 interface Traversal {
-  processedObjects: Map<object, boolean>;
+  isExcludedPath?: NonNullable<DereferenceOptions["excludedPathMatcher"]>;
+  processedObjects: WeakMap<object, number>;
+  sharedVisits?: WeakSet<object>;
   conflictingIds?: Set<object>;
   cache: Map<string, Dereferenced & { relocated: boolean }>;
   extended?: WeakMap<ReferenceObject, { path: string; scopeBase: string; target: string; result: Dereferenced }>;
@@ -62,7 +72,7 @@ function dereference<S extends object = JSONSchema, O extends ParserOptions<S> =
   // A clone's exclusions depend on its location. Keep the original graph intact
   // for pointer lookups until every occurrence has been evaluated.
   const traversal: Traversal = {
-    processedObjects: new Map(),
+    processedObjects: new WeakMap(),
     cache: new Map(),
     resolution: new ResolutionContext(limits),
     clones: {
@@ -72,8 +82,13 @@ function dereference<S extends object = JSONSchema, O extends ParserOptions<S> =
   };
   if (!derefOptions.excludedPathMatcher || derefOptions.excludedPathMatcher === defaultDereferenceExcludedPathMatcher) {
     traversal.extended = new WeakMap();
-  } else if (derefOptions.cloneReferences) {
-    traversal.pending = [];
+  } else {
+    traversal.isExcludedPath = derefOptions.excludedPathMatcher;
+    if (derefOptions.cloneReferences) {
+      traversal.pending = [];
+      // Path-specific clones have distinct processed maps but one work limit.
+      traversal.sharedVisits = new WeakSet();
+    }
   }
   const dereferenced = crawl<S, O>(
     getReferenceLocation(parser.$refs, parser.schema) ?? {
@@ -100,6 +115,15 @@ function dereference<S extends object = JSONSchema, O extends ParserOptions<S> =
   parser.schema = isScalar(dereferenced.value) ? dereferenced.value : schemaObject<S>(dereferenced.value);
 }
 
+function countVisit(traversal: Traversal, value: object, properties: number, state: number) {
+  const { sharedVisits } = traversal;
+  if (sharedVisits ? sharedVisits.has(value) : state & Visit.Counted) {
+    traversal.resolution.limits.steps.add(properties);
+  }
+  sharedVisits?.add(value);
+  traversal.processedObjects.set(value, state | Visit.Counted);
+}
+
 /**
  * Recursively crawls the given value, and dereferences any JSON references.
  *
@@ -122,7 +146,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
   depth: number,
 ): Dereferenced {
   const { value: obj, path } = currentLocation;
-  const { processedObjects, pending } = traversal;
+  const { processedObjects, pending, isExcludedPath } = traversal;
   const result: Dereferenced = {
     value: obj,
     circular: false,
@@ -143,16 +167,17 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
   if (!isObject(obj)) {
     return result;
   }
-  const isExcludedPath = derefOptions.excludedPathMatcher || defaultDereferenceExcludedPathMatcher;
 
   // Ignored cycles may depend on the current ancestry. Completed acyclic
   // subgraphs can be shared even in this mode.
-  if (!processedObjects.has(obj) || (derefOptions.circular === "ignore" && processedObjects.get(obj))) {
-    if (!ArrayBuffer.isView(obj) && !isExcludedPath(pathFromRoot, obj)) {
+  const prior = processedObjects.get(obj) ?? 0;
+  if (!(prior & Visit.Processed) || (derefOptions.circular === "ignore" && prior & Visit.Circular)) {
+    if (!ArrayBuffer.isView(obj) && !isExcludedPath?.(pathFromRoot, obj)) {
       parents.add(obj);
-      processedObjects.set(obj, false);
+      const state = (prior & Visit.Counted) | Visit.Processed;
 
       if ($Ref.isAllowed$Ref(obj, options)) {
+        processedObjects.set(obj, state);
         const dereferenced = dereference$Ref(
           obj,
           currentLocation,
@@ -167,19 +192,29 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
         result.value = dereferenced.value;
       } else {
         const keys = Object.keys(obj);
-        traversal.resolution.visit(obj, keys.length);
-        for (const key of keys) {
+        countVisit(traversal, obj, keys.length, state);
+        for (let i = 0; i < keys.length; i++) {
+          const key = keys[i];
           traversal.resolution.limits.check();
 
-          const keyPathFromRoot = Pointer.join(pathFromRoot, key);
-          const descriptor = Object.getOwnPropertyDescriptor(obj, key);
-          if (descriptor?.get && isExcludedPath(keyPathFromRoot, undefined)) {
+          if (
+            isExcludedPath &&
+            Object.getOwnPropertyDescriptor(obj, key)?.get &&
+            isExcludedPath(Pointer.join(pathFromRoot, key), undefined)
+          ) {
             continue;
           }
 
           const value = obj[key];
+          // A scalar cannot contain a reference. Merged values still need
+          // their source lookup, and a matcher must see every property.
+          if (!isExcludedPath && !currentLocation.child && !isObject(value) && depth + 1 <= maxDepth) {
+            assertPathsFit(depth + 1, pathFromRoot, key);
+            continue;
+          }
 
-          if (isExcludedPath(keyPathFromRoot, value)) {
+          const keyPathFromRoot = Pointer.join(pathFromRoot, key);
+          if (isExcludedPath?.(keyPathFromRoot, value)) {
             continue;
           }
 
@@ -232,10 +267,12 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
       }
 
       parents.delete(obj);
-      processedObjects.set(obj, result.circular);
+      if (result.circular) {
+        processedObjects.set(obj, (processedObjects.get(obj) ?? state) | Visit.Circular);
+      }
     }
   } else {
-    result.circular = processedObjects.get(obj) || false;
+    result.circular = Boolean(prior & Visit.Circular);
   }
 
   return result;
@@ -273,7 +310,14 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
     path: $refPath,
   } = $refs._resolveTarget(resolutionBase, $ref.$ref, path, traversal.resolution.limits);
 
-  const cache = traversal.cache.get($refPath);
+  // Use one key for relative and absolute spellings of a root fragment.
+  // Retain the original token when possible instead of a separate absolute
+  // URL (or a slice retaining that URL) for every property in the schema.
+  const root = $refs._getRoot().path;
+  const fragment =
+    $refPath[root.length] === "#" && url.stripHash($refPath) === root ? $refPath.slice(root.length) : $refPath;
+  const cacheKey = fragment === $ref.$ref ? $ref.$ref : fragment;
+  const cache = traversal.cache.get(cacheKey);
   const extended = $Ref.isExtended$Ref($ref);
   // Different references to one URI can have different siblings. Only reuse
   // the same authored reference at the same physical location and URI scope.
@@ -299,7 +343,7 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
   if (extended) {
     // A path matcher or an active cycle can prevent reuse of a completed merge.
     // Count the extra lookup and traversal even though the merged object is new.
-    traversal.resolution.visit($ref, 10 + Object.keys($ref).length);
+    countVisit(traversal, $ref, 10 + Object.keys($ref).length, traversal.processedObjects.get($ref) ?? 0);
   }
   const pointer = $refs._resolve($refPath, path, options, undefined, true, traversal.resolution);
 
@@ -318,7 +362,9 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
   }
 
   // Dereference the JSON reference
-  let dereferencedValue = $Ref.dereference($ref, pointer.value, options, traversal.resolution.limits.merges);
+  let dereferencedValue = extended
+    ? $Ref.dereference($ref, pointer.value, options, traversal.resolution.limits.merges)
+    : pointer.value;
   const targetLocation = pointer.location;
   const dereferencedLocation = extended
     ? locateMergedValue($refs, dereferencedValue, targetLocation, location, options.dereference?.mergeKeys ?? true)
@@ -329,7 +375,7 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
     // Pointer resolution has already applied every $id scope along the resolved path. Re-applying
     // the resolved value's $id here would duplicate relative folder-changing identifiers.
     const occurrence: Traversal = traversal.pending
-      ? { ...traversal, processedObjects: new Map(), pending: [] }
+      ? { ...traversal, processedObjects: new WeakMap(), pending: [] }
       : traversal;
     const dereferenced = crawl(dereferencedLocation, pathFromRoot, parents, occurrence, $refs, options, depth + 1);
     circular = dereferenced.circular;
@@ -387,7 +433,7 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
   if (extended && !circular) {
     traversal.extended?.set($ref, { path, scopeBase, target: $refPath, result: dereferencedObject });
   } else if (!extended && (!traversal.pending || relocated)) {
-    traversal.cache.set($refPath, dereferencedObject);
+    traversal.cache.set(cacheKey, dereferencedObject);
   }
 
   return dereferencedObject;

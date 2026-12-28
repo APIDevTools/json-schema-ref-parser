@@ -18,9 +18,54 @@ export function countSharedScope(chars: number, base: string, path: string) {
   return total;
 }
 
-export function getSchemaBasePath(basePath: string, value: unknown, legacyId?: LegacyIdScope) {
+/** Only objects shared by different URI scopes need a set of visited scopes. */
+export class ScopeVisits {
+  private readonly seen = new Map<object, string | Set<string>>();
+
+  visit(value: object, key: string) {
+    const previous = this.seen.get(value);
+    if (previous === undefined) {
+      this.seen.set(value, key);
+      return "first";
+    }
+    if (previous === key || (typeof previous !== "string" && previous.has(key))) {
+      return "seen";
+    }
+    if (typeof previous === "string") {
+      this.seen.set(value, new Set([previous, key]));
+    } else {
+      previous.add(key);
+    }
+    return "shared";
+  }
+}
+
+// Registration already resolves each identifier. Keep those strings for the
+// later walks of the same registry. The exact parent and spelling matter:
+// siblings can have different bases, and a bundle can rewrite identifiers.
+const registeredIds = new WeakMap<object, Map<string, Map<string, string>>>();
+
+export function registeredId(owner: object, parent: string, id: string) {
+  return registeredIds.get(owner)?.get(parent)?.get(id);
+}
+
+function rememberId(owner: object, parent: string, id: string, resolved: string) {
+  let bases = registeredIds.get(owner);
+  if (!bases) {
+    bases = new Map();
+    registeredIds.set(owner, bases);
+  }
+  let ids = bases.get(parent);
+  if (!ids) {
+    ids = new Map();
+    bases.set(parent, ids);
+  }
+  ids.set(id, resolved);
+}
+
+export function getSchemaBasePath(basePath: string, value: unknown, legacyId?: LegacyIdScope, owner?: object) {
   const schemaId = getSchemaId(value, legacyId);
-  return schemaId ? url.resolve(basePath, schemaId) : basePath;
+  return schemaId ? ((owner && registeredId(owner, basePath, schemaId)) ?? url.resolve(basePath, schemaId)) : basePath;
 }
 
 export function usesDynamicIdScope(value: unknown) {
@@ -66,8 +111,11 @@ export function registerSchemaResources<S extends object = JSONSchema, O extends
 
   // The browser's page URL is only a fallback base for an object supplied without a URL.
   const origin = hasRetrievalPath && url.isHttp(basePath) ? url.parse(basePath).origin : undefined;
-  walkSchema(value, basePath, dynamicIdScope, $refs._limits, (node, sourcePath, scopeBase, legacyId, parentBase) => {
+  walkSchema(value, basePath, dynamicIdScope, $refs, (node, sourcePath, scopeBase, legacyId, parentBase, schemaId) => {
     if (scopeBase !== parentBase) {
+      if (schemaId && !scopeBase.includes("#")) {
+        rememberId($refs, parentBase, schemaId, scopeBase);
+      }
       if (origin && url.isHttp(scopeBase) && url.parse(scopeBase).origin !== origin) {
         const id = url.stripHash(scopeBase);
         if (!trustedSchemaIds || !Object.hasOwn(trustedSchemaIds, id) || trustedSchemaIds[id] !== basePath) {
@@ -85,10 +133,18 @@ export function walkSchema(
   value: unknown,
   basePath: string,
   dynamicIdScope: boolean,
-  limits: OperationLimits,
-  onObject: (node: object, path: string, scopeBase: string, legacyId: LegacyIdScope, parentBase: string) => void,
+  owner: { readonly _limits: OperationLimits },
+  onObject: (
+    node: object,
+    path: string,
+    scopeBase: string,
+    legacyId: LegacyIdScope,
+    parentBase: string,
+    schemaId?: string,
+  ) => void,
 ) {
-  const seen = new Map<object, string | Set<string>>();
+  const limits = owner._limits;
+  const seen = dynamicIdScope ? new ScopeVisits() : new Set<object>();
   let sharedScopeChars = 0;
   // A relative $id can change the scope on every turn around an object cycle.
   const parents = dynamicIdScope ? new Set<object>() : undefined;
@@ -99,6 +155,7 @@ export function walkSchema(
     parentBase: string,
     depth: number,
     inheritedLegacyId?: LegacyIdScope,
+    parentKey?: string,
   ) {
     limits.check();
     assertPathsFit(depth, path);
@@ -106,34 +163,43 @@ export function walkSchema(
       return;
     }
     const legacyId = dynamicIdScope && getSchemaIdMode(node, inheritedLegacyId);
-    const scopeBase = dynamicIdScope ? getSchemaBasePath(parentBase, node, inheritedLegacyId) : parentBase;
-    const scopeKey = dynamicIdScope ? `${legacyId}:${scopeBase}` : scopeBase;
-    const previous = seen.get(node);
-    if (previous === undefined) {
-      seen.set(node, scopeKey);
-    } else {
-      if (previous === scopeKey || (typeof previous !== "string" && previous.has(scopeKey))) {
+    const schemaId = dynamicIdScope ? getSchemaId(node, inheritedLegacyId) : undefined;
+    const scopeBase = schemaId
+      ? (registeredId(owner, parentBase, schemaId) ?? url.resolve(parentBase, schemaId))
+      : parentBase;
+    let scopeKey = parentKey;
+    let shared = false;
+    if (seen instanceof Set) {
+      if (seen.has(node)) {
         return;
       }
-      sharedScopeChars = countSharedScope(sharedScopeChars, scopeBase, path);
-      if (typeof previous === "string") {
-        seen.set(node, new Set([previous, scopeKey]));
-      } else {
-        previous.add(scopeKey);
+      seen.add(node);
+    } else {
+      if (scopeKey === undefined || legacyId !== inheritedLegacyId || scopeBase !== parentBase) {
+        scopeKey = `${legacyId}:${scopeBase}`;
+      }
+      const visit = seen.visit(node, scopeKey);
+      if (visit === "seen") {
+        return;
+      }
+      if (visit === "shared") {
+        shared = true;
+        sharedScopeChars = countSharedScope(sharedScopeChars, scopeBase, path);
       }
     }
     parents?.add(node);
-    onObject(node, path, scopeBase, legacyId, parentBase);
+    onObject(node, path, scopeBase, legacyId, parentBase, schemaId);
 
     const keys = Object.keys(node);
-    if (previous !== undefined) {
+    if (shared) {
       // Reusing a wide YAML mapping under another base revisits every key.
       limits.steps.add(keys.length);
     }
-    for (const key of keys) {
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
       const child = node[key];
       if (isObject(child) && !ArrayBuffer.isView(child)) {
-        visit(child, path + "/" + url.encodePointerToken(key), scopeBase, depth + 1, legacyId);
+        visit(child, path + "/" + url.encodePointerToken(key), scopeBase, depth + 1, legacyId, scopeKey);
       }
     }
     parents?.delete(node);

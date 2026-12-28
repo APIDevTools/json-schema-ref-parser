@@ -190,7 +190,7 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
     options?: ParserOptions<S>,
   ): value is ReferenceObject {
     if (this.is$Ref(value)) {
-      if (value.$ref.substring(0, 2) === "#/" || /^#%2f/i.test(value.$ref) || value.$ref === "#") {
+      if (value.$ref.startsWith("#/") || /^#%2f/i.test(value.$ref) || value.$ref === "#") {
         // It's a JSON Pointer reference, which is always allowed
         // The leading separator may be URI-escaped; Pointer.parse decodes it.
         return true;

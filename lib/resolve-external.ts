@@ -69,7 +69,7 @@ function crawl<S extends object, O extends ParserOptions<S>>(
 ): Promise<unknown[]> {
   const loads: Promise<unknown>[] = [];
   try {
-    walkSchema(value, path, dynamicIdScope, $refs._limits, (node, sourcePath, scopeBase) => {
+    walkSchema(value, path, dynamicIdScope, $refs, (node, sourcePath, scopeBase) => {
       if (!$Ref.isExternal$Ref(node)) {
         return;
       }

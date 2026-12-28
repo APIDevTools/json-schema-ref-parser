@@ -5,7 +5,7 @@ import type { JSONValue } from "./types/index.js";
 import type { ParserOptions } from "./options.js";
 import convertPathToPosix from "./util/convert-path-to-posix.js";
 import type { JSONSchema } from "./index.js";
-import type { LegacyIdScope } from "./util/schema-resources.js";
+import { registeredId, type LegacyIdScope } from "./util/schema-resources.js";
 
 interface $RefsMap<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>> {
   [url: string]: $Ref<S, O>;
@@ -32,6 +32,11 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
   public circular = false;
 
   readonly _limits: OperationLimits;
+
+  // Resolving an authored reference and looking up the result against the
+  // root alternate during traversal. Only URL text is reusable across calls.
+  readonly #targets = new url.ReferenceUrlResolver();
+  readonly #lookups = new url.ReferenceUrlResolver();
 
   constructor(options?: ParserOptions<S>, start?: number) {
     this._limits = new OperationLimits(options, start);
@@ -124,7 +129,7 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
    * @protected
    */
   _get$Ref(path: string) {
-    path = url.resolve(this._getRoot().path, path);
+    path = this.#lookups.resolve(this._getRoot().path, path);
     return this._getRef(path);
   }
 
@@ -147,6 +152,11 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
   // An HTTP document can use another origin's URI for an embedded resource,
   // but it cannot register that URI on behalf of other documents.
   readonly #localAliases = new Map<string, Map<string, LocalAlias>>();
+
+  /** With only the root document, bundling never needs to relocate a target. */
+  _isSingleResource() {
+    return !this.#localAliases.size && Object.keys(this._$refs).length === 1 && !Object.keys(this._aliases).length;
+  }
 
   _addLocalAlias(document: string, id: string, path: string, value: object) {
     this._limits.addIdentifier(id);
@@ -202,7 +212,8 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
       base = url.stripHash(base);
       limits.steps.add(Math.floor(base.length / 256));
     }
-    const uri = url.resolve(base, reference);
+    const known = reference[0] === "#" ? undefined : registeredId(this, base, reference);
+    const uri = known ?? this.#targets.resolve(base, reference);
     const local = this._localAlias(uri, sourcePath);
     return { uri, local, path: this._localize(uri, local) };
   }
@@ -278,7 +289,7 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
     resolveFinalReference = true,
     context?: ResolutionContext,
   ) {
-    const absPath = url.resolve(this._getRoot().path, path);
+    const absPath = this.#lookups.resolve(this._getRoot().path, path);
     const $ref = this._getRef(absPath);
 
     if (!$ref) {

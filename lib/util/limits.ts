@@ -1,12 +1,22 @@
 import type { ParserOptions } from "../options.js";
 import { isObject } from "./object.js";
 import { TimeoutError } from "./errors.js";
+import { encodePointerToken } from "./url.js";
 
 type LimitOptions = Pick<ParserOptions, "timeoutMs" | "maxExternalDocuments" | "maxExternalBytes" | "dereference">;
+const maxPathChars = 50_000_000;
 
 /** Bound the path strings retained by the active ancestors of a nested reference. */
-export function assertPathsFit(depth: number, path: string) {
-  if (depth * path.length > 50_000_000) {
+export function assertPathsFit(depth: number, path: string, childKey?: string) {
+  if (childKey !== undefined) {
+    // A scalar needs no path unless the encoded key could put it over the
+    // limit. Each character expands to at most three characters (%25).
+    if (depth * (path.length + 1 + 3 * childKey.length) <= maxPathChars) {
+      return;
+    }
+    path += "/" + encodePointerToken(childKey);
+  }
+  if (depth * path.length > maxPathChars) {
     throw new RangeError(`The paths of nested references are too long at ${path.slice(0, 100)}...`);
   }
 }
@@ -202,7 +212,6 @@ export class LookupSteps {
 /** Shared only by the pointer lookups of one bundle or dereference pass, or of one call to `$refs`. */
 export class ResolutionContext {
   private readonly chains = new Map<string, { next: string; path: string; indirections: number }>();
-  private readonly visited = new WeakSet<object>();
   /** The steps of the lookup in progress */
   lookup: LookupSteps;
 
@@ -212,14 +221,6 @@ export class ResolutionContext {
 
   startLookup() {
     this.lookup = new LookupSteps(this.limits.steps);
-  }
-
-  /** Count the properties of an object that dereferencing already visited on another path. */
-  visit(value: object, properties: number) {
-    if (this.visited.has(value)) {
-      this.limits.steps.add(properties);
-    }
-    this.visited.add(value);
   }
 
   /** Walk overlong chains normally to report the exact link that exceeds maxDepth. */

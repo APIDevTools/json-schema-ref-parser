@@ -63,7 +63,7 @@ export function locateChild(
   const legacyIdScope = getSchemaIdMode(value, parent.legacyIdScope);
   const scopeBase =
     parent.dynamicIdScope && isObject(value) && !ArrayBuffer.isView(value)
-      ? getSchemaBasePath(parent.scopeBase, value, legacyIdScope)
+      ? getSchemaBasePath(parent.scopeBase, value, legacyIdScope, owner)
       : parent.scopeBase;
   const path = (parent.path.includes("#") ? parent.path : parent.path + "#") + "/" + encodePointerToken(key);
 
