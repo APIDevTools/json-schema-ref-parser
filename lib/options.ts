@@ -132,7 +132,8 @@ export interface DereferenceOptions {
   /**
    * Maximum work repeated across paths or URI scopes in one parser operation
    * or one standalone lookup in `$refs`. Includes revisited properties and
-   * sibling merges. Each lookup has an allowance of 50 hops or tokens, shared
+   * sibling merges. Each full 256 characters of a reference base costs one
+   * step, even for cached targets. Each lookup has 50 free hops or tokens, shared
    * with nested lookups. Each additional hop or token costs ten steps.
    * Exceeding the limit throws a RangeError.
    *
@@ -226,6 +227,14 @@ export interface $RefParserOptions<S extends object = JSONSchema> {
    * when the same occurrence should remain unchanged during those later stages.
    */
   resolveExcludedPathMatcher?: ExcludedPathMatcher;
+
+  /**
+   * Canonical HTTP(S) schema IDs that a specific document on another origin
+   * may declare for use by other documents. Each key is the absolute ID and
+   * its value is the exact retrieval URL of the trusted document. By default
+   * cross-origin IDs are local to the document that declares them.
+   */
+  trustedSchemaIds?: Record<string, string>;
 
   /**
    * By default, JSON Schema $Ref Parser throws the first error it encounters. Setting `continueOnError` to `true`

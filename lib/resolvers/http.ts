@@ -237,6 +237,33 @@ function fromFetchResponse(response: Response): HttpResponse {
   };
 }
 
+/** Keep one growing buffer so retained memory is bounded by the response size. */
+class ResponseBuffer {
+  private data = Buffer.alloc(0);
+  private used = 0;
+
+  constructor(private readonly limit: number) {}
+
+  append(chunk: Uint8Array) {
+    const end = this.used + chunk.byteLength;
+    if (end > this.limit) {
+      throw contentTooLargeError(this.limit);
+    }
+    if (end > this.data.length) {
+      const capacity = Math.min(this.limit, Math.max(end, this.data.length * 2));
+      const next = Buffer.alloc(capacity);
+      next.set(this.data.subarray(0, this.used));
+      this.data = next;
+    }
+    this.data.set(chunk, this.used);
+    this.used = end;
+  }
+
+  finish() {
+    return this.data.subarray(0, this.used);
+  }
+}
+
 async function readFetchBody(response: Response, maxContentLength: number): Promise<Buffer> {
   assertContentLengthWithin(response.headers.get("content-length"), maxContentLength);
   if (!response.body) {
@@ -244,19 +271,18 @@ async function readFetchBody(response: Response, maxContentLength: number): Prom
   }
 
   const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let received = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      return Buffer.concat(chunks, received);
+  const body = new ResponseBuffer(maxContentLength);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        return body.finish();
+      }
+      body.append(value);
     }
-    received += value.byteLength;
-    if (received > maxContentLength) {
-      await reader.cancel().catch(() => undefined);
-      throw contentTooLargeError(maxContentLength);
-    }
-    chunks.push(value);
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
   }
 }
 
@@ -378,7 +404,7 @@ async function readIncomingBody(
       },
     });
   };
-  const transforms: NodeStream.Duplex[] = [limitSize()];
+  const transforms: NodeStream.Duplex[] = [];
   for (const coding of codings.reverse()) {
     const decoder =
       coding === "gzip" || coding === "x-gzip"
@@ -388,16 +414,19 @@ async function readIncomingBody(
           : coding === "br"
             ? zlib.createBrotliDecompress()
             : zlib.createZstdDecompress();
-    // Bound every decoding stage, including intermediate representations in stacked encodings.
-    transforms.push(decoder, limitSize());
+    // Bound the input to each decoder. The collector limits the final decoded body.
+    transforms.push(limitSize(), decoder);
   }
 
-  const chunks: Buffer[] = [];
-  let received = 0;
+  const body = new ResponseBuffer(maxContentLength);
   const collector = new Writable({
     write(chunk: Buffer, _encoding, callback) {
-      chunks.push(chunk);
-      received += chunk.length;
+      try {
+        body.append(chunk);
+      } catch (error) {
+        callback(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
       callback();
     },
   });
@@ -410,7 +439,7 @@ async function readIncomingBody(
     }
     throw error;
   }
-  return Buffer.concat(chunks, received);
+  return body.finish();
 }
 
 /** Some HTTP servers label raw DEFLATE streams as deflate, without the zlib wrapper. */

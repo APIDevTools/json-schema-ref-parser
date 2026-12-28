@@ -11,7 +11,7 @@ export function resolveReferencePath<S extends object, O extends ParserOptions<S
   $refs: $Refs<S, O>,
   options: O,
 ): string | undefined {
-  const target = url.resolve(base, reference);
+  const { path: target } = $refs._resolveTarget(base, reference, sourcePath);
   const sourceDocument = url.stripHash(sourcePath);
   if (reference.startsWith("#") || !url.isHttp(sourceDocument) || !url.isFileSystemPath(target)) {
     return target;

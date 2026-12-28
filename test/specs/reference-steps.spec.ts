@@ -17,6 +17,18 @@ function nestedPointers() {
 }
 
 describe("reference work per operation", () => {
+  it("counts long URI bases before returning a cached dereference", async () => {
+    const schema = {
+      $id: "https://schemas.example/" + "a".repeat(1024),
+      target: { type: "string" },
+      items: [{ $ref: "#/target" }, { $ref: "#/target" }, { $ref: "#/target" }],
+    };
+    const run = (maxReferenceSteps: number) =>
+      $RefParser.dereference(root, schema, { mutateInputSchema: false, dereference: { maxReferenceSteps } });
+    await expect(run(8)).rejects.toThrow(/maxReferenceSteps/);
+    await expect(run(12)).resolves.toMatchObject({ items: [schema.target, schema.target, schema.target] });
+  });
+
   for (const operation of ["bundle", "dereference"] as const) {
     it(`shares the allowance across nested pointer lookups in ${operation}`, async () => {
       const run = (maxReferenceSteps: number) =>

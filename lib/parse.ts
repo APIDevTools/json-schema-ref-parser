@@ -87,7 +87,14 @@ async function parse<S extends object = JSONSchema, O extends ParserOptions<S> =
       $ref.value = parser.result;
       $ref.dynamicIdScope = usesDynamicIdScope($ref.value);
       $ref.legacyIdScope = getSchemaIdMode($ref.value);
-      registerSchemaResources($refs, $ref.path, $ref.value, $ref.pathType, $ref.dynamicIdScope);
+      registerSchemaResources(
+        $refs,
+        $ref.path,
+        $ref.value,
+        $ref.pathType,
+        $ref.dynamicIdScope,
+        options.trustedSchemaIds,
+      );
       return parser.result;
     };
     return await (external ? limits.loadExternal(load) : load());

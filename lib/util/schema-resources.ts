@@ -57,13 +57,24 @@ export function registerSchemaResources<S extends object = JSONSchema, O extends
   value: unknown,
   pathType?: string,
   dynamicIdScope = false,
+  trustedSchemaIds?: ParserOptions<S>["trustedSchemaIds"],
+  hasRetrievalPath = true,
 ) {
   if (!dynamicIdScope) {
     return;
   }
 
+  // The browser's page URL is only a fallback base for an object supplied without a URL.
+  const origin = hasRetrievalPath && url.isHttp(basePath) ? url.parse(basePath).origin : undefined;
   walkSchema(value, basePath, dynamicIdScope, $refs._limits, (node, sourcePath, scopeBase, legacyId, parentBase) => {
     if (scopeBase !== parentBase) {
+      if (origin && url.isHttp(scopeBase) && url.parse(scopeBase).origin !== origin) {
+        const id = url.stripHash(scopeBase);
+        if (!trustedSchemaIds || !Object.hasOwn(trustedSchemaIds, id) || trustedSchemaIds[id] !== basePath) {
+          $refs._addLocalAlias(basePath, id, sourcePath, node);
+          return;
+        }
+      }
       $refs._addAlias(scopeBase, node, pathType, dynamicIdScope, legacyId, sourcePath);
     }
   });

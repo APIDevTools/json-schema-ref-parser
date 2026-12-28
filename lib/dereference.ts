@@ -36,6 +36,7 @@ interface Dereferenced {
 
 interface Traversal {
   processedObjects: Map<object, boolean>;
+  conflictingIds?: Set<object>;
   cache: Map<string, Dereferenced & { relocated: boolean }>;
   extended?: WeakMap<ReferenceObject, { path: string; scopeBase: string; target: string; result: Dereferenced }>;
   resolution: ResolutionContext;
@@ -266,7 +267,11 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
   const isExternalRef = $Ref.isExternal$Ref($ref);
   const shouldResolveOnCwd = isExternalRef && options.dereference?.externalReferenceResolution === "root";
   const resolutionBase = shouldResolveOnCwd ? url.cwd() : dynamicIdScope ? scopeBase : path;
-  const $refPath = url.resolve(resolutionBase, $ref.$ref);
+  const {
+    uri,
+    local,
+    path: $refPath,
+  } = $refs._resolveTarget(resolutionBase, $ref.$ref, path, traversal.resolution.limits);
 
   const cache = traversal.cache.get($refPath);
   const extended = $Ref.isExtended$Ref($ref);
@@ -364,7 +369,9 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
     ) {
       // Only an unscoped direct self-reference can use the insertion path.
       const useInsertionPath = directCircular && !dynamicIdScope && !targetLocation.dynamicIdScope;
-      dereferencedValue = { ...dereferencedValue, $ref: useInsertionPath ? pathFromRoot : $refPath };
+      // Relocated cycles keep their canonical URI unless another document owns it.
+      const keepId = local && !(traversal.conflictingIds ??= $refs._aliasConflicts().resources).has(local.value);
+      dereferencedValue = { ...dereferencedValue, $ref: useInsertionPath ? pathFromRoot : keepId ? uri : $refPath };
       relocated = true;
     }
   }

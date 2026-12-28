@@ -120,6 +120,7 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
       // So we're being generous here and doing the conversion automatically.
       // This is not intended to be a 100% bulletproof solution.
       // If it doesn't work for your use-case, then use a URL instead.
+      const hasRetrievalPath = Boolean(args.path);
       let pathType = "http";
       if (url.isFileSystemPath(args.path)) {
         args.path = url.fromFileSystemPath(args.path);
@@ -137,7 +138,15 @@ export class $RefParser<S extends object = JSONSchema, O extends ParserOptions<S
         $ref.pathType = pathType;
         $ref.dynamicIdScope = usesDynamicIdScope($ref.value);
         $ref.legacyIdScope = getSchemaIdMode($ref.value);
-        registerSchemaResources(this.$refs, $ref.path, $ref.value, $ref.pathType, $ref.dynamicIdScope);
+        registerSchemaResources(
+          this.$refs,
+          $ref.path,
+          $ref.value,
+          $ref.pathType,
+          $ref.dynamicIdScope,
+          args.options.trustedSchemaIds,
+          hasRetrievalPath,
+        );
         promise = Promise.resolve(args.schema);
       } else {
         // Parse the schema file/url

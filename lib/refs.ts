@@ -10,6 +10,12 @@ import type { LegacyIdScope } from "./util/schema-resources.js";
 interface $RefsMap<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>> {
   [url: string]: $Ref<S, O>;
 }
+
+export interface LocalAlias {
+  path: string;
+  value: object;
+}
+
 /**
  * When you call the resolve method, the value that gets passed to the callback function (or Promise) is a $Refs object. This same object is accessible via the parser.$refs property of $RefParser objects.
  *
@@ -77,7 +83,7 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
    */
   exists(path: string, options?: O) {
     try {
-      return this._resolve(path, "", options) !== null;
+      return this._resolve(this._publicPath(path), "", options) !== null;
     } catch {
       return false;
     }
@@ -91,7 +97,7 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
    * @returns The value at this pointer. Narrow it before use, since custom parsers can return arbitrary values.
    */
   get(path: string, options?: O): unknown {
-    return this._resolve(path, "", options)?.value;
+    return this._resolve(this._publicPath(path), "", options)?.value;
   }
 
   /**
@@ -101,7 +107,7 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
    * @param value The value to assign. Can be anything (object, string, number, etc.)
    */
   set(path: string, value: JSONValue) {
-    const absPath = url.resolve(this._getRoot().path, path);
+    const absPath = url.resolve(this._getRoot().path, this._publicPath(path));
     const $ref = this._getRef(absPath);
 
     if (!$ref) {
@@ -136,6 +142,94 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
     this._root$Ref = this._root$Ref || $ref;
 
     return $ref;
+  }
+
+  // An HTTP document can use another origin's URI for an embedded resource,
+  // but it cannot register that URI on behalf of other documents.
+  readonly #localAliases = new Map<string, Map<string, LocalAlias>>();
+
+  _addLocalAlias(document: string, id: string, path: string, value: object) {
+    this._limits.addIdentifier(id);
+    let aliases = this.#localAliases.get(document);
+    if (!aliases) {
+      aliases = new Map();
+      this.#localAliases.set(document, aliases);
+    }
+    if (!aliases.has(id)) {
+      aliases.set(id, { path, value });
+    }
+  }
+
+  /** Document-local names that would collide after several documents become one. */
+  _aliasConflicts() {
+    const resources = new Set<object>();
+    const documents = new Set<string>();
+    const seen = new Map<string, LocalAlias>();
+    const mark = (alias: LocalAlias) => {
+      resources.add(alias.value);
+      documents.add(url.stripHash(alias.path));
+    };
+    for (const aliases of this.#localAliases.values()) {
+      for (const [id, alias] of aliases) {
+        this._limits.check();
+        const previous = seen.get(id);
+        if (previous) {
+          mark(previous);
+        }
+        if (previous || this._getRef(id)) {
+          mark(alias);
+        }
+        seen.set(id, alias);
+      }
+    }
+    return { resources, documents };
+  }
+
+  /** Direct lookups start in the root document. An independently loaded URL takes precedence. */
+  private _publicPath(path: string) {
+    if (!this.#localAliases.size) {
+      return path;
+    }
+    const root = this._getRoot().path;
+    const target = url.resolve(root, path);
+    return this._getRef(target) ? path : this._localize(target, this._localAlias(target, root));
+  }
+
+  /** Preserve the authored URI for output but use a document-specific path for cache lookups. */
+  _resolveTarget(base: string, reference: string, sourcePath: string, limits = this._limits) {
+    // URL construction scans the base even on a dereference cache hit.
+    if (base.length >= 256) {
+      base = url.stripHash(base);
+      limits.steps.add(Math.floor(base.length / 256));
+    }
+    const uri = url.resolve(base, reference);
+    const local = this._localAlias(uri, sourcePath);
+    return { uri, local, path: this._localize(uri, local) };
+  }
+
+  _localAlias(target: string, sourcePath: string) {
+    if (!this.#localAliases.size) {
+      return;
+    }
+
+    const source = url.stripHash(sourcePath);
+    const document = url.stripHash(this._aliases[source]?.sourcePath ?? source);
+    return this.#localAliases.get(document)?.get(url.stripHash(target));
+  }
+
+  private _localize(target: string, local: LocalAlias | undefined) {
+    if (!local) {
+      return target;
+    }
+
+    const hash = url.getHash(target);
+    if (hash.length > 1 && hash[1] !== "/" && !url.safeDecodeURIComponent(hash.slice(1)).startsWith("/")) {
+      // Let Pointer.parse report an invalid fragment instead of appending it to a property name.
+      return url.stripHash(local.path) + hash;
+    }
+    // Use the physical JSON Pointer as the cache key so an independently
+    // retrieved document at the same URI has a distinct identity.
+    return local.path + hash.slice(1);
   }
 
   _addAlias(

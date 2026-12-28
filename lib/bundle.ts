@@ -11,7 +11,7 @@ import {
   usesDynamicIdScope,
 } from "./util/schema-resources.js";
 import { isObject, locateChild, type ReferenceLocation } from "./util/reference-location.js";
-import type $Refs from "./refs.js";
+import type { default as $Refs, LocalAlias } from "./refs.js";
 import type $RefParser from "./index.js";
 import type { ParserOptions } from "./index.js";
 import type { JSONSchema } from "./index.js";
@@ -60,6 +60,7 @@ interface ImportedResource {
 
 interface CrawlContext {
   resolution: ResolutionContext;
+  conflicts: { resources: Set<object>; documents: Set<string> };
   targetOrigin?: TargetOrigin;
   seen: Set<object>;
   isInRoot: (value: unknown) => boolean;
@@ -80,13 +81,14 @@ function bundle<S extends object = JSONSchema, O extends ParserOptions<S> = Pars
   options: O,
 ) {
   const root = parser.$refs._getRoot();
-  const rootScopeBase = root.dynamicIdScope ? getSchemaBasePath(root.path, parser.schema) : root.path;
+  let rootScopeBase = root.dynamicIdScope ? getSchemaBasePath(root.path, parser.schema) : root.path;
 
   // Build an inventory of all $ref pointers in the JSON Schema
   const inventory: InventoryEntry[] = [];
-  const embeddedResourcePaths = new Set([url.stripHash(root.path), url.stripHash(rootScopeBase)]);
+  const embeddedResources = new Set<$Ref<S, O> | LocalAlias>();
   const context: CrawlContext = {
     resolution: new ResolutionContext(parser.$refs._limits),
+    conflicts: parser.$refs._aliasConflicts(),
     seen: new Set(),
     isInRoot: createObjectLookup(parser.schema),
     mergedTargets: new Map(),
@@ -109,9 +111,26 @@ function bundle<S extends object = JSONSchema, O extends ParserOptions<S> = Pars
     inventory,
     parser.$refs,
     options,
-    embeddedResourcePaths,
+    embeddedResources,
     context,
   );
+
+  // The inventory has already resolved these references into physical paths.
+  // Keep the authoritative ID when the documents share a namespace in the bundle.
+  for (const value of context.conflicts.resources) {
+    parser.$refs._limits.check();
+    const resource = context.resources.get(value);
+    if (resource && isObject(value)) {
+      if (value === parser.schema) {
+        // Keep the root's identifier rules active on the next read.
+        rootScopeBase = root.path;
+        value[resource.keyword] = rootScopeBase;
+      } else {
+        delete value[resource.keyword];
+      }
+      context.resources.delete(value);
+    }
+  }
 
   // Get the root schema's $id (if any) for qualifying refs inside sub-schemas with their own $id
   const rootId = getSchemaId(parser.schema);
@@ -156,7 +175,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
   inventory: InventoryEntry[],
   $refs: $Refs<S, O>,
   options: O,
-  embeddedResourcePaths: Set<string>,
+  embeddedResources: Set<$Ref<S, O> | LocalAlias>,
   context: CrawlContext,
   matcherAlreadyChecked = false,
 ) {
@@ -177,7 +196,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
       return;
     }
     context.seen.add(obj);
-    if (context.targetOrigin?.entry.external && location.dynamicIdScope) {
+    if (location.dynamicIdScope && (context.targetOrigin?.entry.external || context.conflicts.resources.has(obj))) {
       const id = getSchemaId(obj, location.legacyIdScope);
       if (id && !id.startsWith("#")) {
         context.resources.set(obj, {
@@ -205,7 +224,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
         inventory,
         $refs,
         options,
-        embeddedResourcePaths,
+        embeddedResources,
         context,
       );
       if (visited || !$Ref.isExtended$Ref(obj)) {
@@ -247,10 +266,14 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
 
       const child = locateChild($refs, location, key, value, context.resolution.lookup);
       const childHasSchemaIdentifier = child.dynamicIdScope && hasSchemaIdentifier(value, child.legacyIdScope);
-      let childEmbeddedResourcePaths = embeddedResourcePaths;
+      let childEmbeddedResources = embeddedResources;
       if (childHasSchemaIdentifier) {
-        childEmbeddedResourcePaths = new Set(embeddedResourcePaths);
-        childEmbeddedResourcePaths.add(url.stripHash(child.scopeBase));
+        const resource =
+          $refs._localAlias(child.scopeBase, child.path) ?? $refs._aliases[url.stripHash(child.scopeBase)];
+        if (resource && resource.value === value) {
+          childEmbeddedResources = new Set(embeddedResources);
+          childEmbeddedResources.add(resource);
+        }
       }
 
       crawl(
@@ -263,7 +286,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
         inventory,
         $refs,
         options,
-        childEmbeddedResourcePaths,
+        childEmbeddedResources,
         context,
         true,
       );
@@ -302,12 +325,16 @@ function inventory$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
   inventory: InventoryEntry[],
   $refs: $Refs<S, O>,
   options: O,
-  embeddedResourcePaths: Set<string>,
+  embeddedResources: Set<$Ref<S, O> | LocalAlias>,
   context: CrawlContext,
 ) {
   const shouldResolveOnCwd = $Ref.isExternal$Ref($ref) && options.dereference?.externalReferenceResolution === "root";
   const resolutionBase = shouldResolveOnCwd ? url.cwd() : dynamicIdScope ? scopeBase : path;
-  const $refPath = url.resolve(resolutionBase, $ref.$ref);
+  const {
+    uri,
+    local,
+    path: $refPath,
+  } = $refs._resolveTarget(resolutionBase, $ref.$ref, path, context.resolution.limits);
   const refFile = url.stripHash($refPath);
   const root = $refs._getRoot();
   const rootReference =
@@ -333,15 +360,23 @@ function inventory$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
   const file = url.stripHash(pointer.path);
   const hash = url.getHash(pointer.path);
   const alias = $refs._aliases[file];
-  const external =
-    file !== root.path && !embeddedResourcePaths.has(file) && !(alias && context.isInRoot(pointer.$ref.value));
-  const nestedResource = Boolean(alias) && pointer.$ref.value !== root.value;
+  // When IDs collide, a generic JSON root cannot use embedded URI scopes
+  // to distinguish them after serialization. Use physical pointers there.
+  const flattenScopes = !root.dynamicIdScope && context.conflicts.resources.size > 0;
+  const embedded = embeddedResources.has(local ?? pointer.$ref) || (alias && context.isInRoot(pointer.$ref.value));
+  const external = pointer.$ref !== root && (flattenScopes || context.conflicts.documents.has(file) || !embedded);
+  // Local IDs have physical cache keys. If the ID survives in the bundle,
+  // preserve its URI scope just as we do for a shared canonical alias.
+  const keepLocalId = local && local.value !== root.value && !external && !context.conflicts.resources.has(local.value);
+  const nestedResource = keepLocalId || (Boolean(alias) && pointer.$ref.value !== root.value);
   const targetResourceId = getSchemaId(pointer.$ref.value, alias ? pointer.$ref.legacyIdScope : undefined);
-  const targetResourceBase = alias
-    ? pointer.$ref.path
-    : pointer.$ref.dynamicIdScope
-      ? getSchemaBasePath(pointer.$ref.path, pointer.$ref.value)
-      : pointer.$ref.path;
+  const targetResourceBase = keepLocalId
+    ? url.stripHash(uri)
+    : alias
+      ? pointer.$ref.path
+      : pointer.$ref.dynamicIdScope
+        ? getSchemaBasePath(pointer.$ref.path, pointer.$ref.value)
+        : pointer.$ref.path;
   const extended = $Ref.isExtended$Ref($ref);
   indirections += pointer.indirections;
 
@@ -368,10 +403,10 @@ function inventory$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
     indirections, // The number of indirect references that were traversed to resolve the value
     scopeBase, // The active schema-resource base at the location of this $ref
     dynamicIdScope, // Whether this $ref uses nested JSON Schema $id scopes
-    nestedIdScope, // Whether this $ref will remain inside a non-root $id scope after bundling
+    nestedIdScope: !flattenScopes && nestedIdScope, // Whether this $ref will remain inside a non-root $id scope
     targetResourceBase, // The canonical URI of the resource containing the target
     ...(targetResourceId === undefined ? {} : { targetResourceId }),
-    ...(rootReference === undefined ? {} : { rootReference }),
+    ...(rootReference === undefined || keepLocalId ? {} : { rootReference }),
     ...(context.targetOrigin && { targetOrigin: context.targetOrigin }),
   };
   inventory.push(entry);
@@ -379,11 +414,15 @@ function inventory$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
   // Recursively crawl the resolved value
   const resolvedNestedIdScope =
     nestedIdScope || (pointer.$ref.dynamicIdScope && hasSchemaIdentifier(pointer.value, pointer.legacyIdScope));
-  const resolvedEmbeddedResourcePaths = new Set(embeddedResourcePaths);
+  const resolvedEmbeddedResources = new Set(embeddedResources);
   if (pointer.value === pointer.$ref.value && hasSchemaIdentifier(pointer.$ref.value, pointer.$ref.legacyIdScope)) {
-    resolvedEmbeddedResourcePaths.add(url.stripHash(pointer.$ref.path));
+    resolvedEmbeddedResources.add(pointer.$ref);
     if (pointer.$ref.dynamicIdScope) {
-      resolvedEmbeddedResourcePaths.add(url.stripHash(pointer.scopeBase));
+      const resource =
+        $refs._localAlias(pointer.scopeBase, pointer.location.path) ?? $refs._aliases[url.stripHash(pointer.scopeBase)];
+      if (resource && resource.value === pointer.value) {
+        resolvedEmbeddedResources.add(resource);
+      }
     }
   }
   crawl(
@@ -396,7 +435,7 @@ function inventory$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
     inventory,
     $refs,
     options,
-    resolvedEmbeddedResourcePaths,
+    resolvedEmbeddedResources,
     { ...context, targetOrigin: { entry, path: pathFromRoot, parent: context.targetOrigin } },
   );
 }

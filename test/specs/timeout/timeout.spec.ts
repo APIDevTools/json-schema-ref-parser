@@ -50,24 +50,33 @@ describe("operation deadlines", () => {
     "%s stops waiting for a plugin, including with continueOnError enabled",
     async (operation) => {
       vi.useFakeTimers();
+      const scheduled = vi.spyOn(globalThis, "setTimeout");
+      const cleared = vi.spyOn(globalThis, "clearTimeout");
       try {
         const parser = new $RefParser();
         const pending = Promise.withResolvers<string>();
         const read = vi.fn(() => pending.promise);
+        const timeoutMs = 20;
         const result = parser[operation]("mem://example/schema.json", {
           continueOnError: true,
-          timeoutMs: 20,
+          timeoutMs,
           resolve: { memory: { canRead: /^mem:/, read } },
         });
         const failure = expect(result).rejects.toMatchObject({ name: "TimeoutError", code: "ETIMEOUT" });
-        await vi.advanceTimersByTimeAsync(21);
+        await vi.advanceTimersByTimeAsync(timeoutMs + 1);
         await failure;
         expect(read).toHaveBeenCalledOnce();
         pending.resolve('{"type":"integer"}');
         await vi.advanceTimersByTimeAsync(1);
         expect(parser.schema).toBeNull();
-        expect(vi.getTimerCount()).toBe(0);
+        // A shared browser worker can also have HTTP keep-alive timers.
+        // Check the actual deadline handle, even if the timer already fired.
+        const deadline = scheduled.mock.calls.findIndex(([, delay]) => delay === timeoutMs);
+        expect(deadline).toBeGreaterThanOrEqual(0);
+        expect(cleared).toHaveBeenCalledWith(scheduled.mock.results[deadline].value);
       } finally {
+        // Remove the spies from Vitest's registry before restoring the real clock.
+        vi.restoreAllMocks();
         vi.useRealTimers();
       }
     },

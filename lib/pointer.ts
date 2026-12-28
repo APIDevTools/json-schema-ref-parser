@@ -370,7 +370,7 @@ function resolvePointerTarget<S extends object, O extends ParserOptions<S>>(
   reference: string,
 ) {
   const base = pointer.location.dynamicIdScope ? pointer.scopeBase : pointer.location.path || pointer.path;
-  return url.resolve(base, reference);
+  return pointer.$ref.$refs._resolveTarget(base, reference, pointer.location.path, pointer.context?.limits);
 }
 
 /**
@@ -391,7 +391,7 @@ function resolveIf$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
   nextToken: string | undefined,
   pathFromRoot?: string,
   visitedRefPaths = new Set<string>(),
-  firstRefPath?: string,
+  firstTarget?: ReturnType<typeof resolvePointerTarget>,
 ) {
   let pathChanged = false;
   let currentPathFromRoot = pathFromRoot;
@@ -409,8 +409,8 @@ function resolveIf$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
       const extended = $Ref.isExtended$Ref(pointer.value, pointer.context?.lookup);
       const sourceValue = pointer.value;
       const parentPath = pointer.path;
-      const $refPath = firstRefPath ?? resolvePointerTarget(pointer, sourceValue.$ref);
-      firstRefPath = undefined;
+      const { uri, path: $refPath } = firstTarget ?? resolvePointerTarget(pointer, sourceValue.$ref);
+      firstTarget = undefined;
 
       if ($refPath === pointer.path && !isRootPath(currentPathFromRoot)) {
         // The value is a reference to itself, so there's nothing to do.
@@ -423,7 +423,9 @@ function resolveIf$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
         typeof currentPathFromRoot === "string"
           ? url.resolve(pointer.$ref.$refs._getRoot().path, currentPathFromRoot)
           : currentPathFromRoot;
-      if ($refPath === canonicalPathFromRoot && $refPath !== pointer.path) {
+      // The first comparison is against the caller's URI. Later hops use
+      // the physical path of the previous pointer, including for local IDs.
+      if ($refPath === canonicalPathFromRoot && $refPath !== pointer.path && (pathChanged || uri === $refPath)) {
         pointer.chainCircular = true;
         return pathChanged;
       }
