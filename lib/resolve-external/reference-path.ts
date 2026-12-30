@@ -12,8 +12,7 @@ export function resolveReferencePath<S extends object, O extends ParserOptions<S
   options: O,
 ): string | undefined {
   const { path: target } = $refs._resolveTarget(base, reference, sourcePath);
-  const sourceDocument = url.stripHash(sourcePath);
-  if (reference.startsWith("#") || !url.isHttp(sourceDocument) || !url.isFileSystemPath(target)) {
+  if (reference[0] === "#" || !url.isHttp(sourcePath) || !url.isFileSystemPath(target)) {
     return target;
   }
 
@@ -25,6 +24,7 @@ export function resolveReferencePath<S extends object, O extends ParserOptions<S
     return target;
   }
 
+  const sourceDocument = url.stripHash(sourcePath);
   const error = new ResolverError(
     new Error(`Cannot resolve local file "${targetDocument}" from remote schema "${sourceDocument}"`),
     sourceDocument,

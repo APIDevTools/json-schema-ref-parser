@@ -1,8 +1,7 @@
 import type * as http from "node:http";
 import type * as https from "node:https";
-import { assert, describe, expect, it } from "vitest";
-import type { FileInfo } from "../../../lib/index.js";
-import $RefParser from "../../../lib/index.js";
+import { describe, expect, it } from "vitest";
+import $RefParser, { type FileInfo } from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
 import parsedSchema from "./parsed.js";
@@ -69,13 +68,11 @@ describe("options.resolve", () => {
   });
 
   it("should throw an error for unrecognized protocols", async () => {
-    try {
-      await $RefParser.dereference(path.abs("test/specs/resolvers/resolvers.yaml"));
-      helper.shouldNotGetCalled();
-    } catch (err) {
-      assert.instanceOf(err, SyntaxError);
-      expect(err.message).to.equal('Unable to resolve $ref pointer "foo://bar.baz"');
-    }
+    const err = await helper.rejection(
+      $RefParser.dereference(path.abs("test/specs/resolvers/resolvers.yaml")),
+      SyntaxError,
+    );
+    expect(err.message).to.equal('Unable to resolve $ref pointer "foo://bar.baz"');
   });
 
   it("should use a custom resolver with static values", async () => {
@@ -430,8 +427,8 @@ describe("options.resolve", () => {
   });
 
   it("should normalize errors thrown by the file resolver", async () => {
-    try {
-      await $RefParser.dereference(
+    const err = await helper.rejection(
+      $RefParser.dereference(
         { $ref: path.abs("test/specs/resolvers/resolvers.yaml") },
         {
           resolve: {
@@ -442,33 +439,27 @@ describe("options.resolve", () => {
             },
           },
         },
-      );
-      helper.shouldNotGetCalled();
-    } catch (err) {
-      assert.instanceOf(err, ResolverError);
-      expect(err.message).to.contain("Error opening file");
-    }
+      ),
+      ResolverError,
+    );
+    expect(err.message).to.contain("Error opening file");
   });
 
   it("should throw an error if no resolver returned a result", async () => {
-    try {
-      await $RefParser.dereference(path.rel("test/specs/resolvers/resolvers.yaml"), {
+    const err = await helper.rejection(
+      $RefParser.dereference(path.rel("test/specs/resolvers/resolvers.yaml"), {
         resolve: {
           http: false,
           file: {
             order: 1,
             canRead: true,
-            read() {
-              return;
-            },
+            read: () => undefined,
           },
         },
-      });
-      helper.shouldNotGetCalled();
-    } catch (err) {
-      // would time out otherwise
-      assert.instanceOf(err, ResolverError);
-    }
+      }),
+      ResolverError,
+    );
+    expect(err.message).toContain("No promise has been returned or callback has been called.");
   });
 
   it.each([Object.assign(new Error("Custom resolver failed"), { code: "ECONNRESET" }), "Custom resolver failed"])(
@@ -500,27 +491,25 @@ describe("options.resolve", () => {
 
   it("should throw a grouped error if no resolver can be matched and continueOnError is true", async () => {
     const parser = new $RefParser();
-    try {
-      await parser.dereference(path.abs("test/specs/resolvers/resolvers.yaml"), {
+    const err = await helper.rejection(
+      parser.dereference(path.abs("test/specs/resolvers/resolvers.yaml"), {
         resolve: {
           file: false,
           http: false,
         },
         continueOnError: true,
-      });
-      helper.shouldNotGetCalled();
-    } catch (err) {
-      assert.instanceOf(err, JSONParserErrorGroup);
-      expect(err.errors.length).to.equal(1);
-      expect(err.errors).to.containSubset([
-        {
-          name: UnmatchedResolverError.name,
-          message: (message: string) => message.startsWith("Could not find resolver for"),
-          path: [],
-          source: (message: string) => message.endsWith("specs/resolvers/resolvers.yaml"),
-        },
-      ]);
-    }
+      }),
+      JSONParserErrorGroup,
+    );
+    expect(err.errors.length).to.equal(1);
+    expect(err.errors).to.containSubset([
+      {
+        name: UnmatchedResolverError.name,
+        message: (message: string) => message.startsWith("Could not find resolver for"),
+        path: [],
+        source: (message: string) => message.endsWith("specs/resolvers/resolvers.yaml"),
+      },
+    ]);
   });
 
   it("should preserver capitalization", async () => {
@@ -536,7 +525,6 @@ describe("options.resolve", () => {
             order: 1,
             canRead: /^custom:\/\//i,
             read(file, callback) {
-              console.log(file.url);
               parsed = file.url;
               callback(null, "custom://Path/Is/Case/Sensitive");
             },
@@ -617,13 +605,8 @@ describe("options.resolve", () => {
       return;
     }
     for (const unsafeUrl of unsafeUrls) {
-      try {
-        await $RefParser.dereference({ $ref: unsafeUrl });
-        helper.shouldNotGetCalled();
-      } catch (err) {
-        assert.instanceOf(err, Error);
-        expect(err.message).to.contain("Unable to resolve $ref pointer");
-      }
+      const err = await helper.rejection($RefParser.dereference({ $ref: unsafeUrl }), Error);
+      expect(err.message).to.contain("Unable to resolve $ref pointer");
     }
   });
 

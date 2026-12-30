@@ -1,25 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { JSONSchema7 } from "json-schema";
 import $RefParser from "../../../lib/index.js";
+import { resolverFor } from "../../utils/helper.js";
 
 const rootUrl = "mem://schemas/root.json";
-
-function resolverFor(documents: Record<string, unknown>) {
-  return {
-    file: false as const,
-    http: false as const,
-    mem: {
-      canRead: /^mem:/,
-      read(file: { url: string }) {
-        const document = documents[file.url];
-        if (document === undefined) {
-          throw new Error(`Unexpected memory URL: ${file.url}`);
-        }
-        return JSON.stringify(document);
-      },
-    },
-  };
-}
 
 interface Definitions<A, B> {
   $defs: { A: A; B: B };
@@ -31,9 +15,10 @@ interface Person {
 
 async function bundleAndDereference<Bundled extends object, Resolved extends object = Bundled>(
   documents: Record<string, unknown>,
+  optimizeInternalRefs = true,
 ) {
   const resolve = resolverFor(documents);
-  const bundled = await new $RefParser<Bundled>().bundle(rootUrl, { resolve });
+  const bundled = await new $RefParser<Bundled>().bundle(rootUrl, { resolve, bundle: { optimizeInternalRefs } });
   const relocated: unknown = JSON.parse(JSON.stringify(bundled));
   const fromBundle = await new $RefParser<Resolved>().dereference("mem://relocated/bundle.json", relocated, {
     resolve: resolverFor({}),
@@ -43,6 +28,46 @@ async function bundleAndDereference<Bundled extends object, Resolved extends obj
 }
 
 describe("bundling extended $refs to the same target (issue #440)", () => {
+  it.each([true, false])(
+    "shares untouched children across identical scalar overrides (optimizeInternalRefs %s)",
+    async (optimize) => {
+      const { bundled, fromBundle, fromFiles } = await bundleAndDereference<
+        Definitions<Person, object>,
+        Definitions<Person, Person>
+      >(
+        {
+          "mem://schemas/person.json": { properties: { name: { type: "string" } } },
+          [rootUrl]: {
+            $defs: {
+              A: { $ref: "person.json", title: "Customer" },
+              B: { $ref: "person.json", title: "Customer" },
+            },
+          },
+        },
+        optimize,
+      );
+
+      expect(bundled.$defs.B).toEqual({ $ref: "#/$defs/A", title: "Customer" });
+      expect(fromBundle).toEqual(fromFiles);
+      expect(fromBundle.$defs.A).not.toBe(fromBundle.$defs.B);
+      expect(fromBundle.$defs.A.properties).toBe(fromBundle.$defs.B.properties);
+    },
+  );
+
+  it.each([
+    [{ title: "Customer" }, { title: "Employee" }],
+    [{ title: "Customer" }, { title: "Customer", description: "A person" }],
+    [{ properties: { name: { maxLength: 4 } } }, { properties: { name: { maxLength: 4 } } }],
+  ])("inlines different or nested overrides separately (%j, %j)", async (a, b) => {
+    const { bundled, fromBundle, fromFiles } = await bundleAndDereference<Definitions<Person, Person>>({
+      "mem://schemas/person.json": { properties: { name: { type: "string" } } },
+      [rootUrl]: { $defs: { A: { $ref: "person.json", ...a }, B: { $ref: "person.json", ...b } } },
+    });
+    expect(bundled.$defs.B).not.toHaveProperty("$ref");
+    expect(fromBundle).toEqual(fromFiles);
+    expect(fromBundle.$defs.A).not.toBe(fromBundle.$defs.B);
+  });
+
   it("does not point an extended $ref at another extended $ref", async () => {
     interface WithStatus {
       properties: { status: { type: string; description?: string; nullable?: boolean } };

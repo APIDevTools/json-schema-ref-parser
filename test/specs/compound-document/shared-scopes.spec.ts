@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import $RefParser from "../../../lib/index.js";
-import type { FileInfo, ParserOptions } from "../../../lib/index.js";
+import $RefParser, { type FileInfo, type ParserOptions } from "../../../lib/index.js";
 
 function memoryOptions(documents: Record<string, object>, reads: string[]): ParserOptions {
   return {

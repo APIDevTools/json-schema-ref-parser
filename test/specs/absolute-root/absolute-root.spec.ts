@@ -4,9 +4,9 @@ import $RefParser from "../../../lib/index.js";
 import path from "../../utils/path.js";
 import helper from "../../utils/helper.js";
 import * as urlModule from "../../../lib/util/url.js";
-import parsedSchema from "./parsed.js";
-import dereferencedSchema from "./dereferenced.js";
-import bundledSchema from "./bundled.js";
+import parsedSchema from "../external/parsed.js";
+import dereferencedSchema from "../external/dereferenced.js";
+import bundledSchema from "../external/bundled.js";
 
 describe("When executed in the context of root directory", () => {
   beforeEach(() => {
@@ -72,7 +72,6 @@ describe("When executed in the context of root directory", () => {
       .to.equal(schema.definitions.name.properties.last)
       .to.equal(schema.properties.name.properties.first)
       .to.equal(schema.properties.name.properties.last);
-    // The "circular" flag should NOT be set
     expect(parser.$refs.circular).to.equal(false);
   });
 

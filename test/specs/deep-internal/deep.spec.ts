@@ -1,9 +1,7 @@
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import path from "../../utils/path.js";
 import bundledSchema from "./bundled.js";
-
-import { expect } from "vitest";
 
 describe("Schema with deeply-nested internal $refs", () => {
   it("should bundle successfully", async () => {

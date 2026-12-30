@@ -190,6 +190,13 @@ describe("reference work per operation", () => {
     expect(calls).toBe(4);
   });
 
+  it("keeps a comma in a property name distinct from two path segments", async () => {
+    const schema = { "a,b": { $ref: "#/missing" }, a: { b: { $ref: "#/missing" } } };
+    await expect($RefParser.dereference(schema, { continueOnError: true })).rejects.toMatchObject({
+      errors: [{ path: ["a,b"] }, { path: ["a", "b"] }],
+    });
+  });
+
   it("keeps distinct errors with long common paths when combining documents", () => {
     const parser = new $RefParser();
     const primary = parser.$refs._add(root);

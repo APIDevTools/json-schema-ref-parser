@@ -6,6 +6,16 @@ import { encodePointerToken } from "./url.js";
 type LimitOptions = Pick<ParserOptions, "timeoutMs" | "maxExternalDocuments" | "maxExternalBytes" | "dereference">;
 const maxPathChars = 50_000_000;
 
+export function assertDepth(depth: number, maxDepth: number, path: string) {
+  if (depth > maxDepth) {
+    throw new RangeError(
+      `Maximum dereference depth (${maxDepth}) exceeded at ${path}. ` +
+        "This likely indicates an extremely deep or recursive schema. " +
+        "You can increase this limit with the dereference.maxDepth option.",
+    );
+  }
+}
+
 /** Bound the path strings retained by the active ancestors of a nested reference. */
 export function assertPathsFit(depth: number, path: string, childKey?: string) {
   if (childKey !== undefined) {
@@ -185,9 +195,14 @@ export function countData(objects: Set<object>, addBytes: (bytes: number) => voi
  * Allow the common short lookups independently, then charge the operation for additional work.
  */
 export class LookupSteps {
-  private free = 50;
+  static readonly allowance = 50;
+  private free: number = LookupSteps.allowance;
 
   constructor(private readonly total: Budget) {}
+
+  reset() {
+    this.free = LookupSteps.allowance;
+  }
 
   add(count: number) {
     if (count <= this.free) {
@@ -213,14 +228,10 @@ export class LookupSteps {
 export class ResolutionContext {
   private readonly chains = new Map<string, { next: string; path: string; indirections: number }>();
   /** The steps of the lookup in progress */
-  lookup: LookupSteps;
+  readonly lookup: LookupSteps;
 
   constructor(readonly limits = new OperationLimits()) {
     this.lookup = new LookupSteps(limits.steps);
-  }
-
-  startLookup() {
-    this.lookup = new LookupSteps(this.limits.steps);
   }
 
   /** Walk overlong chains normally to report the exact link that exceeds maxDepth. */

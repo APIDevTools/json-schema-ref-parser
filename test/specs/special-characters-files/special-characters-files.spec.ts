@@ -15,6 +15,12 @@ describe.skipIf(isBrowser)("Special-character file paths", () => {
   const item = { type: "object", properties: { name: { type: "string" } } };
   const schemaPath = path.rel("test/specs/special-characters-files/dir with [brackets] & spaces/root schema.yaml");
 
+  it("accepts an already encoded file URL without escaping it a second time", async () => {
+    const file = path.url(schemaPath);
+    expect(file).toContain("%20");
+    expect(await $RefParser.dereference(file)).toEqual({ type: "object", properties: { item } });
+  });
+
   it("preserves the original reference when parsing", async () => {
     expect(await $RefParser.parse(schemaPath)).toEqual({
       type: "object",

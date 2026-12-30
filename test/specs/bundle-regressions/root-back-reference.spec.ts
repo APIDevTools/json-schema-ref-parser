@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
+import { resolverFor } from "../../utils/helper.js";
 
 const rootUrl = "mem://api/openapi.yaml";
 const petUrl = "mem://api/schemas/pet.yaml";
@@ -19,23 +20,6 @@ interface PetDocument<PetError = ErrorSchema, RootError = ErrorSchema> {
       Error: RootError;
       ErrorDetails?: ErrorSchema;
     };
-  };
-}
-
-function resolverFor(documents: Record<string, string>) {
-  return {
-    file: false as const,
-    http: false as const,
-    mem: {
-      canRead: /^mem:/,
-      read(file: { url: string }) {
-        const document = documents[file.url];
-        if (document === undefined) {
-          throw new Error(`Unexpected memory URL: ${file.url}`);
-        }
-        return document;
-      },
-    },
   };
 }
 

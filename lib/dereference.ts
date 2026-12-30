@@ -1,5 +1,5 @@
 import $Ref, { type ReferenceObject } from "./ref.js";
-import { assertPathsFit, Budget, countData, OperationLimits, ResolutionContext } from "./util/limits.js";
+import { assertDepth, assertPathsFit, Budget, countData, OperationLimits, ResolutionContext } from "./util/limits.js";
 import { isScalar, schemaObject } from "./util/object.js";
 import Pointer from "./pointer.js";
 import * as url from "./util/url.js";
@@ -18,6 +18,7 @@ import {
   locateChild,
   locateMergedValue,
   rememberScalarSource,
+  referenceBase,
   type ReferenceLocation,
 } from "./util/reference-location.js";
 
@@ -124,18 +125,7 @@ function countVisit(traversal: Traversal, value: object, properties: number, sta
   traversal.processedObjects.set(value, state | Visit.Counted);
 }
 
-/**
- * Recursively crawls the given value, and dereferences any JSON references.
- *
- * @param currentLocation - The value, its source path, and its URI scope
- * @param pathFromRoot - The path of this occurrence from the schema root
- * @param parents - The objects on the current traversal path
- * @param traversal - Visited objects and either shared results or pending path-specific replacements
- * @param $refs
- * @param options
- * @param depth - The current recursion depth
- * @returns
- */
+/** Walk a value in its original URI scope, applying exclusions at its logical path. */
 function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
   currentLocation: ReferenceLocation,
   pathFromRoot: string,
@@ -144,152 +134,99 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
   $refs: $Refs<S, O>,
   options: O,
   depth: number,
+  matched = false,
 ): Dereferenced {
   const { value: obj, path } = currentLocation;
-  const { processedObjects, pending, isExcludedPath } = traversal;
-  const result: Dereferenced = {
-    value: obj,
-    circular: false,
-  };
-
-  traversal.resolution.limits.check();
-
+  const { processedObjects, pending, isExcludedPath, resolution } = traversal;
   const derefOptions = options.dereference ?? {};
   const maxDepth = derefOptions.maxDepth ?? 500;
-  if (depth > maxDepth) {
-    throw new RangeError(
-      `Maximum dereference depth (${maxDepth}) exceeded at ${pathFromRoot}. ` +
-        `This likely indicates an extremely deep or recursive schema. ` +
-        `You can increase this limit with the dereference.maxDepth option.`,
-    );
-  }
+  resolution.limits.check();
+  assertDepth(depth, maxDepth, pathFromRoot);
   assertPathsFit(depth, pathFromRoot);
-  if (!isObject(obj)) {
-    return result;
+  if (!isObject(obj) || ArrayBuffer.isView(obj)) {
+    return { value: obj, circular: false };
   }
 
-  // Ignored cycles may depend on the current ancestry. Completed acyclic
-  // subgraphs can be shared even in this mode.
+  // Ignored cycles depend on the current ancestry. Acyclic results are reusable.
   const prior = processedObjects.get(obj) ?? 0;
-  if (!(prior & Visit.Processed) || (derefOptions.circular === "ignore" && prior & Visit.Circular)) {
-    if (!ArrayBuffer.isView(obj) && !isExcludedPath?.(pathFromRoot, obj)) {
-      parents.add(obj);
-      const state = (prior & Visit.Counted) | Visit.Processed;
+  if (prior & Visit.Processed && !(derefOptions.circular === "ignore" && prior & Visit.Circular)) {
+    return { value: obj, circular: Boolean(prior & Visit.Circular) };
+  }
+  if (!matched && isExcludedPath?.(pathFromRoot, obj)) {
+    return { value: obj, circular: false };
+  }
 
-      if ($Ref.isAllowed$Ref(obj, options)) {
-        processedObjects.set(obj, state);
-        const dereferenced = dereference$Ref(
-          obj,
-          currentLocation,
-          pathFromRoot,
-          parents,
-          traversal,
-          $refs,
-          options,
-          depth,
-        );
-        result.circular = dereferenced.circular;
-        result.value = dereferenced.value;
-      } else {
-        const keys = Object.keys(obj);
-        countVisit(traversal, obj, keys.length, state);
-        for (let i = 0; i < keys.length; i++) {
-          const key = keys[i];
-          traversal.resolution.limits.check();
-
-          if (
-            isExcludedPath &&
-            Object.getOwnPropertyDescriptor(obj, key)?.get &&
-            isExcludedPath(Pointer.join(pathFromRoot, key), undefined)
-          ) {
-            continue;
-          }
-
-          const value = obj[key];
-          // A scalar cannot contain a reference. Merged values still need
-          // their source lookup, and a matcher must see every property.
-          if (!isExcludedPath && !currentLocation.child && !isObject(value) && depth + 1 <= maxDepth) {
-            assertPathsFit(depth + 1, pathFromRoot, key);
-            continue;
-          }
-
-          const keyPathFromRoot = Pointer.join(pathFromRoot, key);
-          if (isExcludedPath?.(keyPathFromRoot, value)) {
-            continue;
-          }
-
-          const childLocation = locateChild($refs, currentLocation, key, value, traversal.resolution.lookup);
-          let circular: boolean;
-
-          if ($Ref.isAllowed$Ref(value, options)) {
-            const dereferenced = dereference$Ref(
-              value,
-              childLocation,
-              keyPathFromRoot,
-              parents,
-              traversal,
-              $refs,
-              options,
-              depth,
-            );
-            circular = dereferenced.circular;
-            // Avoid pointless mutations; breaks frozen objects to no profit
-            if (obj[key] !== dereferenced.value) {
-              let assignedValue = dereferenced.value;
-              if (pending) {
-                pending.push({ parent: obj, key, value: assignedValue });
-              } else {
-                if (!isObject(assignedValue) && $Ref.isExtended$Ref(value)) {
-                  rememberScalarSource(options, obj, key, value);
-                }
-                if (derefOptions.cloneReferences && !circular && isObject(assignedValue)) {
-                  assignedValue = cloneWithReplacements(assignedValue, [], derefOptions, traversal.clones);
-                }
-                replaceReference(obj, key, assignedValue, derefOptions);
-              }
-            }
-          } else {
-            if (!isObject(value) || !parents.has(value)) {
-              const dereferenced = crawl(childLocation, keyPathFromRoot, parents, traversal, $refs, options, depth + 1);
-              circular = dereferenced.circular;
-              // Avoid pointless mutations; breaks frozen objects to no profit
-              if (obj[key] !== dereferenced.value) {
-                obj[key] = dereferenced.value;
-              }
-            } else {
-              circular = foundCircularReference(Pointer.join(path, key), $refs, options);
-            }
-          }
-
-          // Set the "isCircular" flag if this or any other property is circular
-          result.circular = result.circular || circular;
-        }
+  parents.add(obj);
+  const state = (prior & Visit.Counted) | Visit.Processed;
+  let result: Dereferenced;
+  if ($Ref.isAllowed$Ref(obj, options)) {
+    processedObjects.set(obj, state);
+    result = dereference$Ref(obj, currentLocation, pathFromRoot, parents, traversal, $refs, options, depth);
+  } else {
+    result = { value: obj, circular: false };
+    const keys = Object.keys(obj);
+    countVisit(traversal, obj, keys.length, state);
+    for (const key of keys) {
+      resolution.limits.check();
+      if (
+        isExcludedPath &&
+        Object.getOwnPropertyDescriptor(obj, key)?.get &&
+        isExcludedPath(Pointer.join(pathFromRoot, key), undefined)
+      ) {
+        continue;
       }
 
-      parents.delete(obj);
-      if (result.circular) {
-        processedObjects.set(obj, (processedObjects.get(obj) ?? state) | Visit.Circular);
+      const value = obj[key];
+      // A scalar cannot contain a reference. Merged values still need their
+      // source lookup, and a matcher must see every property.
+      if (!isExcludedPath && !currentLocation.child && !isObject(value) && depth + 1 <= maxDepth) {
+        assertPathsFit(depth + 1, pathFromRoot, key);
+        continue;
+      }
+      const childPath = Pointer.join(pathFromRoot, key);
+      if (isExcludedPath?.(childPath, value)) {
+        continue;
+      }
+
+      const child = locateChild($refs, currentLocation, key, value, resolution.lookup);
+      if ($Ref.isAllowed$Ref(value, options)) {
+        // Cached targets can still occur below the configured depth.
+        assertDepth(depth + 1, maxDepth, childPath);
+        const resolved = dereference$Ref(value, child, childPath, parents, traversal, $refs, options, depth);
+        result.circular ||= resolved.circular;
+        let replacement = resolved.value;
+        if (value === replacement) {
+          continue;
+        }
+        if (pending) {
+          pending.push({ parent: obj, key, value: replacement });
+          continue;
+        }
+        if (!isObject(replacement) && $Ref.isExtended$Ref(value)) {
+          rememberScalarSource(options, obj, key, value);
+        }
+        if (derefOptions.cloneReferences && !resolved.circular && isObject(replacement)) {
+          replacement = cloneWithReplacements(replacement, [], derefOptions, traversal.clones);
+        }
+        replaceReference(obj, key, replacement, derefOptions, value);
+      } else if (isObject(value) && parents.has(value)) {
+        result.circular = foundCircularReference(Pointer.join(path, key), $refs, options);
+      } else {
+        // Ordinary objects are updated in place. Don't read or assign a getter again.
+        const nested = crawl(child, childPath, parents, traversal, $refs, options, depth + 1, true);
+        result.circular ||= nested.circular;
       }
     }
-  } else {
-    result.circular = Boolean(prior & Visit.Circular);
   }
 
+  parents.delete(obj);
+  if (result.circular) {
+    processedObjects.set(obj, (processedObjects.get(obj) ?? state) | Visit.Circular);
+  }
   return result;
 }
 
-/**
- * Dereferences the given JSON Reference, and then crawls the resulting value.
- *
- * @param $ref - The JSON Reference to resolve
- * @param location - The source path and URI scope of `$ref`
- * @param pathFromRoot - The path of `$ref` from the schema root
- * @param parents - The objects on the current traversal path
- * @param traversal - Visited objects and either shared results or pending path-specific replacements
- * @param $refs
- * @param options
- * @returns
- */
+/** Resolve one reference and walk its target unless that would close a cycle. */
 function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
   $ref: ReferenceObject,
   location: ReferenceLocation,
@@ -301,14 +238,13 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
   depth: number,
 ): Dereferenced {
   const { path, scopeBase, dynamicIdScope } = location;
-  const isExternalRef = $Ref.isExternal$Ref($ref);
-  const shouldResolveOnCwd = isExternalRef && options.dereference?.externalReferenceResolution === "root";
-  const resolutionBase = shouldResolveOnCwd ? url.cwd() : dynamicIdScope ? scopeBase : path;
+  const reference = $ref.$ref;
+  const resolutionBase = referenceBase(reference, location, options.dereference?.externalReferenceResolution);
   const {
     uri,
     local,
     path: $refPath,
-  } = $refs._resolveTarget(resolutionBase, $ref.$ref, path, traversal.resolution.limits);
+  } = $refs._resolveTarget(resolutionBase, reference, path, traversal.resolution.limits);
 
   // Use one key for relative and absolute spellings of a root fragment.
   // Retain the original token when possible instead of a separate absolute
@@ -316,7 +252,7 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
   const root = $refs._getRoot().path;
   const fragment =
     $refPath[root.length] === "#" && url.stripHash($refPath) === root ? $refPath.slice(root.length) : $refPath;
-  const cacheKey = fragment === $ref.$ref ? $ref.$ref : fragment;
+  const cacheKey = fragment === reference ? reference : fragment;
   const cache = traversal.cache.get(cacheKey);
   const extended = $Ref.isExtended$Ref($ref);
   // Different references to one URI can have different siblings. Only reuse
@@ -334,7 +270,7 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
     }
     // A relative $ref left by "ignore" may only be valid at the original
     // occurrence. Rewritten cycles can be shared by their resolved URI.
-    if (cache.relocated || !$Ref.is$Ref(cache.value) || cache.value.$ref === $ref.$ref) {
+    if (cache.relocated || !$Ref.is$Ref(cache.value) || cache.value.$ref === reference) {
       foundCircularReference(path, $refs, options);
       return cache;
     }
@@ -409,10 +345,7 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
     // last consumer. A fragment imported from another document or $id would
     // instead select an unrelated value in the receiving resource.
     const targetDocument = url.stripHash(pointer.$ref.sourcePath ?? pointer.$ref.path);
-    if (
-      targetDocument !== $refs._getRoot().path ||
-      url.stripHash(scopeBase) !== url.stripHash(targetLocation.scopeBase)
-    ) {
+    if (targetDocument !== root || url.stripHash(scopeBase) !== url.stripHash(targetLocation.scopeBase)) {
       // Only an unscoped direct self-reference can use the insertion path.
       const useInsertionPath = directCircular && !dynamicIdScope && !targetLocation.dynamicIdScope;
       // Relocated cycles keep their canonical URI unless another document owns it.
@@ -474,16 +407,16 @@ function replaceReference(
   key: string,
   value: unknown,
   options: DeepPartial<DereferenceOptions>,
+  reference = parent[key],
 ) {
-  // Shared paths can schedule the same field more than once, including in a clone.
-  const reference = parent[key];
+  // Shared paths can schedule the same deferred write more than once.
   if (!$Ref.is$Ref(reference)) {
     return;
   }
   parent[key] = value;
   if (options.preservedProperties && !Array.isArray(reference) && isObject(value) && !Array.isArray(value)) {
     for (const prop of options.preservedProperties) {
-      if (prop !== undefined && prop in reference) {
+      if (prop !== undefined && Object.hasOwn(reference, prop)) {
         value[prop] = reference[prop];
       }
     }
@@ -491,16 +424,6 @@ function replaceReference(
   options.onDereference?.(reference.$ref, value, parent, key);
 }
 
-/**
- * Called when a circular reference is found.
- * It sets the {@link $Refs#circular} flag, executes the options.dereference.onCircular callback,
- * and throws an error if options.dereference.circular is false.
- *
- * @param keyPath - The JSON Reference path of the circular reference
- * @param $refs
- * @param options
- * @returns - always returns true, to indicate that a circular reference was found
- */
 function foundCircularReference<S extends object, O extends ParserOptions<S>>(
   keyPath: string,
   $refs: $Refs<S, O>,
@@ -510,8 +433,7 @@ function foundCircularReference<S extends object, O extends ParserOptions<S>>(
   options.dereference?.onCircular?.(keyPath);
 
   if (!options.dereference?.circular) {
-    const error = new ReferenceError(`Circular $ref pointer found at ${keyPath}`);
-    throw error;
+    throw new ReferenceError(`Circular $ref pointer found at ${keyPath}`);
   }
   return true;
 }

@@ -1,5 +1,4 @@
-import type { Options, ParserOptions } from "./options.js";
-import { getNewOptions } from "./options.js";
+import { getNewOptions, type Options, type ParserOptions } from "./options.js";
 import type { JSONSchema } from "./types/index.js";
 import type { Callback } from "./util/maybe.js";
 
@@ -77,9 +76,12 @@ export default function normalizeArgs<
   }
 
   const options = getNewOptions<S>(settings);
-  if (cloneSchema && !options.mutateInputSchema && typeof schema === "object") {
-    schema = structuredClone(schema);
+  if (cloneSchema) {
+    schema = copyInput(schema, options.mutateInputSchema);
   }
-
   return { path, schema, options, callback };
+}
+
+export function copyInput<T>(schema: T, mutate = true): T {
+  return !mutate && schema !== null && typeof schema === "object" ? structuredClone(schema) : schema;
 }

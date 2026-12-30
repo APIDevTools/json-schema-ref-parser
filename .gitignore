@@ -1,13 +1,8 @@
-# Git ignore
-# https://git-scm.com/docs/gitignore
-
 # Miscellaneous
 *~
 *#
-.DS_STORE
+.DS_Store
 Thumbs.db
-.netbeans
-nbproject
 .node_history
 
 # IDEs & Text Editors
@@ -20,8 +15,6 @@ nbproject
 # Temporary files
 .tmp
 .temp
-.grunt
-.lock-wscript
 
 # Logs
 /logs
@@ -34,10 +27,8 @@ pids
 
 # Dependencies
 node_modules
+.pnpm-store
 
 # Test output
-/.nyc_output
 /coverage
 dist
-
-.pnpm-store

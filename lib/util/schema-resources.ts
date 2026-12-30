@@ -72,28 +72,12 @@ export function usesDynamicIdScope(value: unknown) {
   if (!isObject(value) || ArrayBuffer.isView(value)) {
     return false;
   }
-
-  // A schema can omit `$schema`, but an explicit identifier still establishes
-  // a base URI for references inside that resource.
-  if (getSchemaId(value)) {
+  // An explicit $id also establishes a base in a document without $schema.
+  if (declaredIdMode(value) !== undefined) {
     return true;
   }
-
-  const schema = value.$schema;
-  if (
-    typeof schema === "string" &&
-    (schema.includes("draft-04/") ||
-      schema.includes("draft-06/") ||
-      schema.includes("draft-07/") ||
-      schema.includes("draft/2019-09/") ||
-      schema.includes("draft/2020-12/") ||
-      schema.includes("oas/3.1/"))
-  ) {
-    return true;
-  }
-
-  const openapi = value.openapi;
-  return typeof openapi === "string" && /^3\.1(?:\.|$)/.test(openapi);
+  const id = value.$id;
+  return typeof id === "string" && id.length > 0;
 }
 
 export function registerSchemaResources<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
@@ -163,7 +147,7 @@ export function walkSchema(
       return;
     }
     const legacyId = dynamicIdScope && getSchemaIdMode(node, inheritedLegacyId);
-    const schemaId = dynamicIdScope ? getSchemaId(node, inheritedLegacyId) : undefined;
+    const schemaId = dynamicIdScope ? readSchemaId(node, legacyId, inheritedLegacyId !== undefined) : undefined;
     const scopeBase = schemaId
       ? (registeredId(owner, parentBase, schemaId) ?? url.resolve(parentBase, schemaId))
       : parentBase;
@@ -210,17 +194,18 @@ export function walkSchema(
   }
 }
 
-export function getSchemaId(value: unknown, inheritedLegacyId?: LegacyIdScope): string | undefined {
-  if (!isObject(value)) {
-    return undefined;
-  }
+/** Nested locations already carry the dialect selected by their own $schema. */
+export function getSchemaId(value: unknown, mode?: LegacyIdScope) {
+  return isObject(value) ? readSchemaId(value, mode ?? getSchemaIdMode(value), mode !== undefined) : undefined;
+}
 
-  const legacyId = getSchemaIdMode(value, inheritedLegacyId);
+function readSchemaId(value: Record<string, unknown>, legacyId: LegacyIdScope, nested: boolean) {
   const schemaId = legacyId === "draft-04" ? value.id : value.$id;
   if (typeof schemaId === "string" && schemaId.length > 0) {
     // A document has no inherited scope. Keep its declared retrieval base
     // for compatibility, even when the document itself is a reference.
-    if (inheritedLegacyId !== undefined && legacyId && typeof value.$ref === "string" && value.$ref.length > 0) {
+    const ref = nested && legacyId && value.$ref;
+    if (typeof ref === "string" && ref.length) {
       return undefined;
     }
     return schemaId;
@@ -230,10 +215,11 @@ export function getSchemaId(value: unknown, inheritedLegacyId?: LegacyIdScope): 
 }
 
 export function getSchemaIdMode(value: unknown, inheritedLegacyId: LegacyIdScope = false): LegacyIdScope {
-  if (!isObject(value)) {
-    return inheritedLegacyId;
-  }
+  return isObject(value) ? (declaredIdMode(value) ?? inheritedLegacyId) : inheritedLegacyId;
+}
 
+/** An explicit modern dialect resets inherited legacy rules. */
+function declaredIdMode(value: Record<string, unknown>): LegacyIdScope | undefined {
   const schema = value.$schema;
   if (typeof schema === "string") {
     if (schema.includes("draft-04/")) {
@@ -251,9 +237,5 @@ export function getSchemaIdMode(value: unknown, inheritedLegacyId: LegacyIdScope
   }
 
   const openapi = value.openapi;
-  if (typeof openapi === "string" && /^3\.1(?:\.|$)/.test(openapi)) {
-    return false;
-  }
-
-  return inheritedLegacyId;
+  return typeof openapi === "string" && /^3\.1(?:\.|$)/.test(openapi) ? false : undefined;
 }

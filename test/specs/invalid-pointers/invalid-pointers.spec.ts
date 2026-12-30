@@ -1,4 +1,4 @@
-import { assert, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as platform from "../../../lib/util/is-windows.js";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
@@ -7,13 +7,11 @@ import { InvalidPointerError, JSONParserErrorGroup } from "../../../lib/util/err
 
 describe("Schema with invalid pointers", () => {
   it("should throw an error for an invalid pointer", async () => {
-    try {
-      await $RefParser.dereference(path.rel("test/specs/invalid-pointers/invalid.json"));
-      helper.shouldNotGetCalled();
-    } catch (err) {
-      assert.instanceOf(err, InvalidPointerError);
-      expect(err.message).to.contain('Invalid $ref pointer "f". Pointers must begin with "#/"');
-    }
+    const err = await helper.rejection(
+      $RefParser.dereference(path.rel("test/specs/invalid-pointers/invalid.json")),
+      InvalidPointerError,
+    );
+    expect(err.message).to.contain('Invalid $ref pointer "f". Pointers must begin with "#/"');
   });
 
   it("preserves the encoded document URL in grouped errors on Windows", async () => {
@@ -33,23 +31,21 @@ describe("Schema with invalid pointers", () => {
 
   it("should throw a grouped error for an invalid pointer if continueOnError is true", async () => {
     const parser = new $RefParser();
-    try {
-      await parser.dereference(path.rel("test/specs/invalid-pointers/invalid.json"), { continueOnError: true });
-      helper.shouldNotGetCalled();
-    } catch (err) {
-      assert.instanceOf(err, JSONParserErrorGroup);
-      expect(err.files).to.equal(parser);
-      expect(path.unixify(err.message)).to.equal(
-        `1 error occurred while reading '${path.abs("test/specs/invalid-pointers/invalid.json")}'`,
-      );
-      expect(err.errors).to.containSubset([
-        {
-          name: InvalidPointerError.name,
-          message: 'Invalid $ref pointer "f". Pointers must begin with "#/"',
-          path: ["foo"],
-          source: path.unixify(path.abs("test/specs/invalid-pointers/invalid.json")),
-        },
-      ]);
-    }
+    const err = await helper.rejection(
+      parser.dereference(path.rel("test/specs/invalid-pointers/invalid.json"), { continueOnError: true }),
+      JSONParserErrorGroup,
+    );
+    expect(err.files).to.equal(parser);
+    expect(path.unixify(err.message)).to.equal(
+      `1 error occurred while reading '${path.abs("test/specs/invalid-pointers/invalid.json")}'`,
+    );
+    expect(err.errors).to.containSubset([
+      {
+        name: InvalidPointerError.name,
+        message: 'Invalid $ref pointer "f". Pointers must begin with "#/"',
+        path: ["foo"],
+        source: path.unixify(path.abs("test/specs/invalid-pointers/invalid.json")),
+      },
+    ]);
   });
 });

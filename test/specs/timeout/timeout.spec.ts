@@ -105,6 +105,24 @@ describe("operation deadlines", () => {
     }
   });
 
+  it.each(["parse", "resolve", "bundle", "dereference"] as const)(
+    "%s includes option setup in the operation deadline",
+    async (operation) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const options = {
+          get timeoutMs() {
+            vi.advanceTimersByTime(11);
+            return 10;
+          },
+        };
+        await expect(new $RefParser()[operation]({}, options)).rejects.toBeInstanceOf(TimeoutError);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("counts time spent inside the last bundle callback", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {

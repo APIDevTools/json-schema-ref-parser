@@ -1,8 +1,6 @@
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser, { type ParserOptions } from "../../../lib/index.js";
 import pathUtils from "../../utils/path.js";
-
-import { expect } from "vitest";
 
 describe("dereference.preservedProperties", () => {
   it.each([null, false, 0, "literal"])("handles the primitive target %j", async (target) => {

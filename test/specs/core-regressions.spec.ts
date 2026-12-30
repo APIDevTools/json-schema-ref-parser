@@ -9,6 +9,7 @@ import $RefParser, {
 import binaryParser from "../../lib/parsers/binary.js";
 import jsonParser from "../../lib/parsers/json.js";
 import textParser from "../../lib/parsers/text.js";
+import yamlParser from "../../lib/parsers/yaml.js";
 
 describe("core regressions", () => {
   it("uses the documented reference resolution default", () => {
@@ -64,6 +65,23 @@ describe("core regressions", () => {
   });
 
   describe("plugin execution", () => {
+    it("keeps explicitly enabled built-in plugins", async () => {
+      const result = await $RefParser.parse("memory://host/schema.json", {
+        resolve: { memory: { canRead: /^memory:/, read: '{"type":"number"}' } },
+        parse: { json: true, yaml: false, text: false, binary: false },
+      });
+      expect(result).toEqual({ type: "number" });
+    });
+
+    it("keeps the built-in YAML extension list local to each options object", () => {
+      const first = getJsonSchemaRefParserDefaultOptions().parse.yaml;
+      const second = getJsonSchemaRefParserDefaultOptions().parse.yaml;
+      if (typeof first !== "object" || typeof second !== "object") {
+        throw new Error("Missing YAML parser");
+      }
+      expect(first.canParse).not.toBe(second.canParse);
+    });
+
     it("tries the next resolver after a falsy rejection and preserves static buffer data", async () => {
       const schema = await $RefParser.parse("memory://example/schema.json", {
         resolve: {
@@ -72,6 +90,22 @@ describe("core regressions", () => {
         },
       });
       expect(schema).toEqual({ title: "example" });
+    });
+
+    it("accepts only the first result from a plugin using both APIs", async () => {
+      const result = await $RefParser.parse("memory://host/schema.json", {
+        resolve: {
+          memory: {
+            canRead: /^memory:/,
+            read(_file, callback) {
+              callback(null, '{"type":"string"}');
+              callback(new Error("Late failure"));
+              return Promise.reject(new Error("Late rejection"));
+            },
+          },
+        },
+      });
+      expect(result).toEqual({ type: "string" });
     });
 
     it("waits for an asynchronous callback from the only parser", async () => {
@@ -138,7 +172,9 @@ describe("core regressions", () => {
       expect(result).toEqual({ selected: 0 });
     });
 
-    it("resets global regular expressions between referenced files", async () => {
+    it.each([/^memory:/, /^memory:/g, /^memory:/y])("matches every file without altering %s", async (pattern) => {
+      pattern.lastIndex = 3;
+      const canRead = Object.freeze(pattern);
       const documents: Record<string, object> = {
         "memory://one.json": { type: "string" },
         "memory://two.json": { type: "number" },
@@ -154,7 +190,7 @@ describe("core regressions", () => {
             file: false,
             http: false,
             memory: {
-              canRead: /^memory:/g,
+              canRead,
               read(file: { url: string }) {
                 return structuredClone(documents[file.url]);
               },
@@ -165,6 +201,7 @@ describe("core regressions", () => {
 
       expect(result.one).toEqual({ type: "string" });
       expect(result.two).toEqual({ type: "number" });
+      expect(pattern.lastIndex).toBe(3);
     });
   });
 
@@ -172,6 +209,34 @@ describe("core regressions", () => {
     function jsonFile(url: string, data: string): FileInfo {
       return { url, data, extension: ".json", hash: "" };
     }
+
+    it("reads the resolver's contents once per parse", async () => {
+      const source = '{"type":"string"}';
+      for (const parser of [jsonParser, yamlParser, textParser]) {
+        let reads = 0;
+        const value = await parser.parse({
+          url: "schema.json",
+          extension: ".json",
+          hash: "",
+          get data() {
+            reads++;
+            return Buffer.from(source);
+          },
+        });
+        expect(reads).toBe(1);
+        expect(value).toEqual(parser === textParser ? source : { type: "string" });
+      }
+    });
+
+    it("distinguishes an empty YAML stream from multiple documents", async () => {
+      const parse = (read: string) =>
+        $RefParser.parse("memory://host/schema.yaml", {
+          resolve: { memory: { canRead: /^memory:/, read } },
+          parse: { yaml: { allowEmpty: false } },
+        });
+      await expect(parse("# no documents")).rejects.toThrow("Parsed value is empty");
+      await expect(parse("a: 1\n---\nb: 2")).rejects.toThrow("expected a single document");
+    });
 
     it("strips only a leading BOM and parses every JSON value shape", async () => {
       await expect(jsonParser.parse(jsonFile("array.json", "\uFEFF[1,2]"))).resolves.toEqual([1, 2]);

@@ -7,6 +7,33 @@ describe("bundle regressions", () => {
     vi.restoreAllMocks();
   });
 
+  it.each(["#/a/child", "#%2Fa%2Fchild", "#/%61/child"])(
+    "keeps %s under its parent when other keys share the prefix",
+    async (fragment) => {
+      const schema = {
+        whole: { $ref: "items.json#/a" },
+        sibling: { $ref: "items.json#/a-b" },
+        part: { $ref: "items.json" + fragment },
+      };
+      const items = { a: { child: { type: "string" } }, "a-b": { type: "number" } };
+      const bundled = await $RefParser.bundle("mem://host/root", schema, {
+        resolve: { memory: { canRead: /^mem:/, read: items } },
+      });
+      expect(bundled).toEqual({ whole: items.a, sibling: items["a-b"], part: { $ref: "#/whole/child" } });
+      const restored = await $RefParser.dereference<{ whole: { child: object }; part: object }>(
+        JSON.parse(JSON.stringify(bundled)),
+      );
+      expect(restored.part).toBe(restored.whole.child);
+    },
+  );
+
+  it("leaves an unchanged frozen reference alone", async () => {
+    const ref = Object.freeze({ $ref: "#/target" });
+    const schema = { target: { type: "string" }, ref };
+    await expect($RefParser.bundle(schema)).resolves.toBe(schema);
+    expect(schema.ref).toBe(ref);
+  });
+
   it("visits a shared parent once while bundling each slot that holds the same reference", async () => {
     const link = { $ref: "value.json" };
     const shared: { link: typeof link; self?: object } = { link };

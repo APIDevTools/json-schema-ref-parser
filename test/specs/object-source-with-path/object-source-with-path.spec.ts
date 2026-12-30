@@ -1,14 +1,11 @@
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
-import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
 import internalRefsParsedSchema from "../internal/parsed.js";
 import internalRefsDereferencedSchema from "../internal/dereferenced.js";
 import parsedSchema from "./parsed.js";
-import dereferencedSchema from "./dereferenced.js";
-import bundledSchema from "./bundled.js";
-
-import { expect } from "vitest";
+import dereferencedSchema from "../object-source/dereferenced.js";
+import bundledSchema from "../object-source/bundled.js";
 
 describe("Object sources with file paths", () => {
   it("should dereference a single object", async () => {
@@ -17,7 +14,7 @@ describe("Object sources with file paths", () => {
       // This file doesn't actually need to exist. But its path will be used to resolve external $refs
       path.abs("path/that/does/not/exist.yaml"),
       // This schema object does not contain any external $refs
-      helper.cloneDeep(internalRefsParsedSchema),
+      structuredClone(internalRefsParsedSchema),
       // An options object MUST be passed (even if it's empty)
       {},
     );
@@ -42,7 +39,7 @@ describe("Object sources with file paths", () => {
       // This file doesn't actually need to exist. But its path will be used to resolve external $refs
       path.abs("test/specs/object-source-with-path/schema-file-that-does-not-exist.yaml"),
       // This schema object contains external $refs
-      helper.cloneDeep(parsedSchema.schema),
+      structuredClone(parsedSchema.schema),
       // An options object MUST be passed (even if it's empty)
       {},
     );
@@ -65,7 +62,6 @@ describe("Object sources with file paths", () => {
       .to.equal(schema.definitions.name.properties.last)
       .to.equal(schema.properties.name.properties.first)
       .to.equal(schema.properties.name.properties.last);
-    // The "circular" flag should NOT be set
     expect(parser.$refs.circular).to.equal(false);
   });
 
@@ -75,7 +71,7 @@ describe("Object sources with file paths", () => {
       // This file doesn't actually need to exist. But its path will be used to resolve external $refs
       path.rel("test/specs/object-source-with-path/schema-file-that-does-not-exist.yaml"),
       // This schema object contains external $refs
-      helper.cloneDeep(parsedSchema.schema),
+      structuredClone(parsedSchema.schema),
       // An options object MUST be passed (even if it's empty)
       {},
     );

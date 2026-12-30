@@ -1,12 +1,10 @@
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
 import parsedSchema from "./parsed.js";
 import dereferencedSchema from "./dereferenced.js";
 import bundledSchema from "./bundled.js";
-
-import { expect } from "vitest";
 
 describe("$refs that are substrings of each other", () => {
   it("should parse successfully", async () => {
@@ -40,7 +38,6 @@ describe("$refs that are substrings of each other", () => {
     expect(properties.firstName).to.equal(definitions.name);
     expect(properties.middleName).to.equal(definitions["name-with-min-length"]);
     expect(properties.lastName).to.equal(definitions["name-with-min-length-max-length"]);
-    // The "circular" flag should NOT be set
     expect(parser.$refs.circular).to.equal(false);
   });
 

@@ -1,7 +1,7 @@
 import { getSchemaBasePath, getSchemaIdMode, type LegacyIdScope } from "./schema-resources.js";
 import type { LookupSteps } from "./limits.js";
 import { isObject } from "./object.js";
-import { encodePointerToken } from "./url.js";
+import { cwd, encodePointerToken } from "./url.js";
 
 export { isObject };
 
@@ -13,6 +13,18 @@ export interface ReferenceLocation {
   dynamicIdScope: boolean;
   legacyIdScope: LegacyIdScope;
   child?: (key: string, value: unknown, steps?: LookupSteps) => ReferenceLocation;
+}
+
+/** Only external references can opt into resolution from the working directory. */
+export function referenceBase(
+  reference: string,
+  location: Pick<ReferenceLocation, "dynamicIdScope" | "scopeBase" | "path">,
+  mode: "relative" | "root" | undefined,
+) {
+  if (mode === "root" && reference[0] !== "#") {
+    return cwd();
+  }
+  return location.dynamicIdScope ? location.scopeBase : location.path;
 }
 
 // Metadata belongs to a parser's reference registry, never to the user's schema.

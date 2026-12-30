@@ -10,6 +10,18 @@ describe("JSON pointer own properties", () => {
     await expect($RefParser.dereference({ value: { $ref: `#/${key}` } })).rejects.toThrow(MissingPointerError);
   });
 
+  it.each(["field", "nested/field"])("reads the getter for %s once per lookup", async (key) => {
+    let reads = 0;
+    const parser = new $RefParser();
+    await parser.parse({
+      get [key]() {
+        return ++reads;
+      },
+    });
+    expect(parser.$refs.get("#/" + key)).toBe(1);
+    expect(parser.$refs.get("#/" + key)).toBe(2);
+  });
+
   it("resolves explicitly defined properties with names shared by Object.prototype", async () => {
     const schema = { constructor: { type: "string" }, toString: false, ["__proto__"]: null };
     const refs = await $RefParser.resolve(schema);

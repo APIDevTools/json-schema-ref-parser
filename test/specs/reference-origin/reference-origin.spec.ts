@@ -3,12 +3,51 @@ import $RefParser from "../../../lib/index.js";
 import $Refs from "../../../lib/refs.js";
 import { resolveReferencePath } from "../../../lib/resolve-external/reference-path.js";
 import { ResolverError } from "../../../lib/util/errors.js";
+import path from "../../utils/path.js";
 
 const remote = "https://schemas.example/root.json";
 const local = "file:///schemas/local.json";
 const noReaders = { resolve: { file: false, http: false } };
 
 describe.skipIf(typeof window !== "undefined")("reference document origin", () => {
+  for (const operation of ["resolve", "bundle", "dereference"] as const) {
+    it(`respects resolve.file: false for a schema object during ${operation}`, async () => {
+      const file = path.url("test/specs/resolvers/definitions/pet.yaml");
+      const parser = new $RefParser();
+      await expect(parser[operation]({ pet: { $ref: file } }, { resolve: { file: false } })).rejects.toThrow(
+        "Unable to resolve $ref pointer",
+      );
+    });
+
+    it(`blocks file reads from an object with an HTTP retrieval URL during ${operation}`, async () => {
+      const read = vi.fn(() => "{}");
+      const parser = new $RefParser();
+      await expect(
+        parser[operation](remote, { item: { $ref: local } }, { resolve: { file: { read } } }),
+      ).rejects.toMatchObject({ code: "ERESOLVER", source: remote });
+      expect(read).not.toHaveBeenCalled();
+    });
+  }
+
+  it("resolves internal pointers without reading files or URLs when external resolution is disabled", async () => {
+    const read = vi.fn(() => "{}");
+    const schema = {
+      $defs: { value: { type: "string" } },
+      internal: { $ref: "#/$defs/value" },
+      file: { $ref: local },
+      network: { $ref: remote },
+    };
+    const result = await $RefParser.dereference(schema, {
+      resolve: { external: false, file: { read }, http: { read } },
+    });
+    expect(result).toMatchObject({
+      internal: { type: "string" },
+      file: { $ref: local },
+      network: { $ref: remote },
+    });
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it("rejects a local alias when the loader would look up a different document", () => {
     const refs = new $Refs();
     refs._add(remote);

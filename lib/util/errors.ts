@@ -1,7 +1,5 @@
-import { getHash, isFileSystemPath, stripHash, toFileSystemPath } from "./url.js";
-import type $RefParser from "../index.js";
-import type { ParserOptions } from "../index.js";
-import type { JSONSchema } from "../index.js";
+import { safeDecodeURI, getHash, isFileSystemPath, stripHash, toFileSystemPath } from "./url.js";
+import type { default as $RefParser, JSONSchema, ParserOptions } from "../index.js";
 import type { $RefError } from "../ref.js";
 
 export type JSONParserErrorType =
@@ -66,7 +64,8 @@ export class JSONParserError extends Error {
   toJSON = toJSON.bind(this);
 
   get footprint() {
-    return `${this.path}+${this.source}+${this.code}+${this.message}`;
+    // Keep ["a,b"] distinct from ["a", "b"], and delimiters in sources or messages unambiguous.
+    return JSON.stringify([this.path, this.source, this.code, this.message]);
   }
 }
 
@@ -109,14 +108,7 @@ function formatSource(path: string) {
     return toFileSystemPath(path);
   }
 
-  // Keep URLs readable without changing separators or decoding reserved
-  // characters such as %23 into fragment delimiters.
-  try {
-    return decodeURI(path);
-  } catch {
-    // A malformed escape must not mask the original parser errors.
-    return path;
-  }
+  return safeDecodeURI(path);
 }
 
 export class JSONParserErrorGroup<
@@ -143,17 +135,20 @@ export class JSONParserErrorGroup<
     parser: $RefParser<S, O>,
   ) {
     const errors: $RefError[] = [];
-    const footprints = new ErrorFootprints();
-
-    const refs = [...Object.values(parser.$refs._$refs), ...Object.values(parser.$refs._aliases)];
-    for (const $ref of refs) {
-      for (const error of $ref.errors) {
-        if (footprints.add(error.footprint)) {
-          errors.push(error);
+    let footprints: ErrorFootprints | undefined;
+    for (const documents of [parser.$refs._$refs, parser.$refs._aliases]) {
+      for (const path in documents) {
+        if (!Object.hasOwn(documents, path)) {
+          continue;
+        }
+        for (const error of documents[path].errors) {
+          footprints ??= new ErrorFootprints();
+          if (footprints.add(error.footprint)) {
+            errors.push(error);
+          }
         }
       }
     }
-
     return errors;
   }
 
@@ -241,9 +236,8 @@ export class InvalidPointerError extends JSONParserError {
 }
 
 export function getErrorMessage(err: unknown): string | undefined {
-  return typeof err === "object" && err !== null && "message" in err && typeof err.message === "string"
-    ? err.message
-    : undefined;
+  const message = err && typeof err === "object" && "message" in err ? err.message : undefined;
+  return typeof message === "string" ? message : undefined;
 }
 
 export function isHandledError(err: unknown): err is JSONParserError | JSONParserErrorGroup {
