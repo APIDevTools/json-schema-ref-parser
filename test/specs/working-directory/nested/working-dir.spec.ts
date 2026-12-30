@@ -14,6 +14,6 @@ describe("Working directory", () => {
     const parsed = await $RefParser.parse(file);
     const result = $RefParser.dereference(parsed);
     await expect(result).rejects.toBeInstanceOf(JSONParserError);
-    await expect(result).rejects.toThrow("common/components/");
+    await expect(result).rejects.toThrow(/common[/\\]components[/\\]/);
   });
 });
