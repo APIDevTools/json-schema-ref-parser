@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
+import { reopenBundle } from "../../utils/bundle.js";
 import path from "../../utils/path.js";
 import parsedSchema from "./parsed.js";
 import dereferencedSchema from "./dereferenced.js";
@@ -68,6 +69,21 @@ describe("Schema with $refs to parts of external files", () => {
 
     it("bundles both spellings using one physical document", async () => {
       expect(await $RefParser.bundle(source, { maxExternalDocuments: 3 })).toEqual(bundledSchema);
+    });
+
+    it("bundles a boolean schema through a trailing-slash alias", async () => {
+      const parser = new $RefParser();
+      const bundled = await parser.bundle(
+        source,
+        {
+          first: { $ref: "definitions/never.json/" },
+          second: { $ref: "definitions/never.json" },
+        },
+        { maxExternalDocuments: 1 },
+      );
+      expect(parser.$refs.paths()).toHaveLength(2);
+      expect(parser.$refs.get("definitions/never.json/")).toBe(false);
+      await expect(reopenBundle(bundled)).resolves.toEqual({ first: false, second: false });
     });
   });
 

@@ -17,7 +17,6 @@ import {
   isObject,
   locateChild,
   locateMergedValue,
-  rememberScalarSource,
   referenceBase,
   type ReferenceLocation,
 } from "./util/reference-location.js";
@@ -44,6 +43,7 @@ const enum Visit {
 }
 
 interface Traversal {
+  mayMerge: boolean;
   isExcludedPath?: NonNullable<DereferenceOptions["excludedPathMatcher"]>;
   processedObjects: WeakMap<object, number>;
   sharedVisits?: WeakSet<object>;
@@ -73,6 +73,11 @@ function dereference<S extends object = JSONSchema, O extends ParserOptions<S> =
   // A clone's exclusions depend on its location. Keep the original graph intact
   // for pointer lookups until every occurrence has been evaluated.
   const traversal: Traversal = {
+    // Resolution normally walks every document. A custom matcher or disabled
+    // external resolution can skip that walk, so unknown documents stay eligible.
+    mayMerge:
+      derefOptions.mergeKeys !== false &&
+      Object.values(parser.$refs._$refs).some((document) => document.hasMergeableRefs !== false),
     processedObjects: new WeakMap(),
     cache: new Map(),
     resolution: new ResolutionContext(limits),
@@ -202,8 +207,8 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
           pending.push({ parent: obj, key, value: replacement });
           continue;
         }
-        if (!isObject(replacement) && $Ref.isExtended$Ref(value)) {
-          rememberScalarSource(options, obj, key, value);
+        if (traversal.mayMerge || (!isObject(replacement) && $Ref.isExtended$Ref(value))) {
+          resolution.rememberSource(obj, key, value);
         }
         if (derefOptions.cloneReferences && !resolved.circular && isObject(replacement)) {
           replacement = cloneWithReplacements(replacement, [], derefOptions, traversal.clones);
@@ -299,11 +304,18 @@ function dereference$Ref<S extends object = JSONSchema, O extends ParserOptions<
 
   // Dereference the JSON reference
   let dereferencedValue = extended
-    ? $Ref.dereference($ref, pointer.value, options, traversal.resolution.limits.merges)
+    ? $Ref.dereference($ref, pointer.value, options, traversal.resolution.limits.merges, traversal.resolution.sources)
     : pointer.value;
   const targetLocation = pointer.location;
   const dereferencedLocation = extended
-    ? locateMergedValue($refs, dereferencedValue, targetLocation, location, options.dereference?.mergeKeys ?? true)
+    ? locateMergedValue(
+        $refs,
+        dereferencedValue,
+        targetLocation,
+        location,
+        options.dereference?.mergeKeys ?? true,
+        traversal.resolution.sources,
+      )
     : targetLocation;
 
   // Crawl the dereferenced value (unless it's circular)

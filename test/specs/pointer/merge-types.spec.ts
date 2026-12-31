@@ -1,7 +1,26 @@
 import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
+import $Ref from "../../../lib/ref.js";
 
 describe("extended reference merging", () => {
+  it("only treats nonempty string references with siblings as extended", () => {
+    for (const value of [null, { title: "title" }, { $ref: "", title: "title" }, { $ref: ["#"], title: "title" }]) {
+      expect($Ref.is$Ref(value)).toBe(false);
+      expect($Ref.isExtended$Ref(value)).toBe(false);
+    }
+    expect($Ref.isExtended$Ref({ $ref: "#" })).toBe(false);
+    expect($Ref.isExtended$Ref({ $ref: "#", deprecated: false })).toBe(true);
+  });
+
+  it("replaces scalar defaults with object siblings at both merge depths", async () => {
+    const base = { a: false, nested: { b: null, keep: 3 } };
+    const a = { type: "string" };
+    const b = { type: "number" };
+    const refs = await $RefParser.resolve({ base, use: { $ref: "#/base", a, nested: { b } } });
+    expect(refs.get("#/use")).toEqual({ a, nested: { b, keep: 3 } });
+    expect(base).toEqual({ a: false, nested: { b: null, keep: 3 } });
+  });
+
   it.each(["lookup", "dereference"] as const)(
     "preserves matching cycles in merged objects during %s",
     async (operation) => {

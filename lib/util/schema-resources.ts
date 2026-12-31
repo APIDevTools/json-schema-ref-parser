@@ -145,6 +145,7 @@ export function walkSchema<S extends object, O extends ParserOptions<S>>(
 ) {
   const { value, path: basePath, dynamicIdScope, $refs: owner } = ref;
   const limits = owner._limits;
+  let hasMergeableRefs = false;
   const seen = dynamicIdScope ? new ScopeVisits() : new Set<object>();
   let sharedScopeChars = 0;
   // A relative $id can change the scope on every turn around an object cycle.
@@ -192,6 +193,7 @@ export function walkSchema<S extends object, O extends ParserOptions<S>>(
     onObject(node, path, scopeBase, legacyId, parentBase, schemaId);
 
     const keys = Object.keys(node);
+    const extended = !hasMergeableRefs && keys.length > 1 && "$ref" in node;
     if (shared) {
       // Reusing a wide YAML mapping under another base revisits every key.
       limits.steps.add(keys.length);
@@ -199,6 +201,9 @@ export function walkSchema<S extends object, O extends ParserOptions<S>>(
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i];
       const child = node[key];
+      if (extended && isObject(child)) {
+        hasMergeableRefs = true;
+      }
       if (isObject(child) && !ArrayBuffer.isView(child)) {
         visit(child, path + "/" + url.encodePointerToken(key), scopeBase, depth + 1, legacyId, scopeKey);
       }
@@ -209,6 +214,7 @@ export function walkSchema<S extends object, O extends ParserOptions<S>>(
   if (isObject(value) && !ArrayBuffer.isView(value)) {
     visit(value, basePath + "#", basePath, 0);
   }
+  ref.hasMergeableRefs = hasMergeableRefs;
 }
 
 /** Nested locations already carry the dialect selected by their own $schema. */

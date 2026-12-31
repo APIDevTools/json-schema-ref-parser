@@ -7,7 +7,6 @@ import { getDocumentBase, getSchemaIdMode, type LegacyIdScope } from "./util/sch
 import {
   getReferenceLocation,
   isObject,
-  getScalarSource,
   locateChild,
   locateMergedValue,
   referenceBase,
@@ -132,7 +131,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
 
       const source =
         options && i < tokens.length - 1 && !isObject(child) && container
-          ? getScalarSource(options, parent, token)
+          ? this.context?.sources?.get(parent)?.get(token)
           : undefined;
       this.value = source ?? child;
       this.chainCircular = wasChainCircular;
@@ -381,13 +380,20 @@ function resolveIf$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
         ) {
           return pathChanged;
         }
-        pointer.value = $Ref.dereference(sourceValue, resolved.value, options, pointer.context?.limits.merges);
+        pointer.value = $Ref.dereference(
+          sourceValue,
+          resolved.value,
+          options,
+          pointer.context?.limits.merges,
+          pointer.context?.sources,
+        );
         pointer.location = locateMergedValue(
           pointer.$ref.$refs,
           pointer.value,
           resolved.location,
           pointer.location,
           options?.dereference?.mergeKeys ?? true,
+          pointer.context?.sources,
         );
         return pathChanged;
       } else {

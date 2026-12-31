@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { JSONSchema7 } from "json-schema";
 import $RefParser from "../../../lib/index.js";
 import { resolverFor } from "../../utils/helper.js";
+import { reopenBundle } from "../../utils/bundle.js";
 
 const root = "mem://schemas/start/root.json";
 const relocated = "mem://offline/bundle.json";
@@ -11,6 +12,133 @@ interface WithProperties<K extends string> {
 }
 
 describe("references in the sibling properties of extended references", () => {
+  it.each([true, false])(
+    "moves a nested target with its containing resource (optimize: %s)",
+    async (optimizeInternalRefs) => {
+      const resolve = resolverFor({
+        "mem://schemas/start/outer.json": {
+          $id: "outer.json",
+          record: { $ref: "record.json", properties: { hidden: false } },
+          archive: { original: { $ref: "record.json" } },
+        },
+        "mem://schemas/start/record.json": {
+          $id: "record.json",
+          properties: { hidden: { items: { $ref: "label.json" } } },
+          label: { $ref: "label.json", title: "Label" },
+        },
+        "mem://schemas/start/label.json": { type: "string" },
+      });
+      const schema = {
+        $id: root,
+        view: { $ref: "outer.json", archive: false },
+        canonical: { $ref: "outer.json" },
+      };
+      const bundle = await $RefParser.bundle(root, schema, { resolve, bundle: { optimizeInternalRefs } });
+      interface RecordSchema {
+        label: JSONSchema7;
+        properties: { hidden: { items: JSONSchema7 } };
+      }
+      const restored = await reopenBundle<{
+        view: { archive: boolean; record: { label: JSONSchema7; properties: { hidden: boolean } } };
+        canonical: { archive: { original: RecordSchema } };
+      }>(bundle);
+      expect(restored.view.archive).toBe(false);
+      expect(restored.view.record.properties.hidden).toBe(false);
+      expect(restored.view.record.label).toEqual({ type: "string", title: "Label" });
+      expect(restored.canonical.archive.original.properties.hidden.items).toEqual({ type: "string" });
+    },
+  );
+
+  it.each([{ hidden: false }, { hidden: null }, { hidden: [] }])(
+    "preserves a reference below a nested key replaced by $hidden",
+    async ({ hidden }) => {
+      const schema = { use: { $ref: "record.json", properties: { hidden } } };
+      const resolve = resolverFor({
+        "mem://schemas/start/record.json": {
+          properties: { hidden: { items: { $ref: "label.json" } } },
+          label: { $ref: "label.json", title: "Label" },
+        },
+        "mem://schemas/start/label.json": { type: "string" },
+      });
+      const bundle = await $RefParser.bundle(root, schema, { resolve });
+      const restored = await reopenBundle<{ use: object }>(bundle);
+      expect(restored.use).toEqual({ properties: { hidden }, label: { type: "string", title: "Label" } });
+    },
+  );
+
+  it.each([false, true])("keeps a shared target outside a replaced subtree (plain alias: %s)", async (plain) => {
+    const schema = {
+      use: { $ref: "record.json", properties: { local: { type: "integer" } } },
+      ...(plain && { original: { $ref: "record.json" } }),
+    };
+    const resolve = resolverFor({
+      "mem://schemas/start/record.json": {
+        properties: { inherited: { $ref: "label.json" } },
+        label: { $ref: "label.json", title: "Label" },
+      },
+      "mem://schemas/start/label.json": { type: "string" },
+    });
+    interface Schema {
+      use: WithProperties<"local"> & { label: JSONSchema7 };
+      original?: WithProperties<"inherited">;
+    }
+    const dereference = { mergeKeys: false };
+    const options = { resolve, dereference, mutateInputSchema: false };
+    const direct = await $RefParser.dereference<Schema>(root, schema, options);
+    const bundle = await $RefParser.bundle(root, schema, options);
+    const restored = await $RefParser.dereference<Schema>(relocated, JSON.parse(JSON.stringify(bundle)), {
+      resolve: resolverFor({}),
+      dereference,
+    });
+    expect(restored.use).toEqual({
+      properties: { local: { type: "integer" } },
+      label: { type: "string", title: "Label" },
+    });
+    expect(restored.use).toEqual(direct.use);
+    expect(restored.original).toEqual(direct.original);
+    if (plain) {
+      expect(restored.original?.properties.inherited).toEqual({ type: "string" });
+    }
+  });
+
+  it("keeps a pointer through an extended reference to a different resource", async () => {
+    const schema = {
+      $id: root,
+      definition: { $id: "resource.json", properties: { label: { type: "string" } } },
+      alias: { $ref: "resource.json", title: "Alias" },
+      label: { $ref: "#/alias/properties/label" },
+    };
+    const bundle = await $RefParser.bundle(root, schema, { resolve: resolverFor({}) });
+    expect(bundle).toMatchObject({ label: { $ref: "#/alias/properties/label" } });
+    const restored = await reopenBundle<{ label: JSONSchema7; alias: WithProperties<"label"> }>(bundle);
+    expect(restored.label).toEqual({ type: "string" });
+    expect(restored.label).toBe(restored.alias.properties.label);
+  });
+
+  it("handles repeated pairs of shared objects without merging overridden reference targets", async () => {
+    const shared = { $ref: "replacement.json" };
+    const inherited = { $ref: "original.json" };
+    const schema = {
+      base: { a: inherited, b: inherited, c: { $ref: "other.json" } },
+      use: { $ref: "#/base", a: shared, b: shared, c: shared },
+    };
+    const resolve = resolverFor({
+      "mem://schemas/start/original.json": { type: "number", minimum: 1 },
+      "mem://schemas/start/other.json": { type: "boolean" },
+      "mem://schemas/start/replacement.json": { type: "string" },
+    });
+    const bundle = await $RefParser.bundle(root, schema, { resolve });
+    const result = await reopenBundle<Record<"base" | "use", Record<"a" | "b" | "c", JSONSchema7>>>(bundle);
+    expect(result.base).toEqual({
+      a: { type: "number", minimum: 1 },
+      b: { type: "number", minimum: 1 },
+      c: { type: "boolean" },
+    });
+    expect(result.use).toEqual({ a: { type: "string" }, b: { type: "string" }, c: { type: "string" } });
+    expect(result.use.a).toBe(result.use.b);
+    expect(result.use.a).toBe(result.use.c);
+  });
+
   for (const optimizeInternalRefs of [true, false]) {
     it(`retains the source of each child across an indirect merge (optimizeInternalRefs: ${optimizeInternalRefs})`, async () => {
       const schema = {

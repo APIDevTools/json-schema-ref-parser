@@ -1,7 +1,19 @@
 /// <reference lib="dom" />
 import { createServer, type RequestListener, type Server } from "node:http";
+import { once } from "node:events";
 import type { Socket } from "node:net";
-import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync, zstdCompressSync } from "node:zlib";
+import { Duplex } from "node:stream";
+import { buffer } from "node:stream/consumers";
+import {
+  brotliCompressSync,
+  createInflate,
+  createInflateRaw,
+  deflateRawSync,
+  deflateSync,
+  gzipSync,
+  zstdCompressSync,
+} from "node:zlib";
+import { createDeflateDecoder } from "../../lib/resolvers/deflate.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as urlUtils from "../../lib/util/url.js";
 import $RefParser from "../../lib/index.js";
@@ -9,6 +21,26 @@ import $RefParser from "../../lib/index.js";
 const isBrowser = typeof window !== "undefined";
 const servers = new Set<Server>();
 const sockets = new Set<Socket>();
+
+describe.skipIf(isBrowser)("deflate stream", () => {
+  it("waits for a nonempty header and resumes when the consumer drains the buffer", async () => {
+    const inflater = createInflate();
+    const decoder = createDeflateDecoder({ createInflate: () => inflater, createInflateRaw }, Duplex);
+    const input = Buffer.alloc(decoder.readableHighWaterMark * 4, "a");
+    const paused = once(inflater, "pause");
+    try {
+      decoder.write(Buffer.alloc(0));
+      decoder.end(deflateSync(input));
+      await paused;
+      expect(decoder.readableLength).toBeGreaterThanOrEqual(decoder.readableHighWaterMark);
+      expect(decoder.readableLength).toBeLessThan(input.length);
+      const output = await buffer(decoder);
+      expect(output.equals(input)).toBe(true);
+    } finally {
+      decoder.destroy();
+    }
+  });
+});
 
 async function serve(handler: RequestListener): Promise<string> {
   const server = createServer(handler);

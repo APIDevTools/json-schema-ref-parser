@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import $RefParser, {
+  FileResolver,
+  dereferenceInternal,
   getJsonSchemaRefParserDefaultOptions,
   InvalidPointerError,
   MissingPointerError,
   ParserError,
+  ResolverError,
   type FileInfo,
 } from "../../lib/index.js";
 import helper from "../utils/helper.js";
@@ -11,11 +14,76 @@ import binaryParser from "../../lib/parsers/binary.js";
 import jsonParser from "../../lib/parsers/json.js";
 import textParser from "../../lib/parsers/text.js";
 import yamlParser from "../../lib/parsers/yaml.js";
+import { getNewOptions } from "../../lib/options.js";
+import { all, sort } from "../../lib/util/plugins.js";
 
 describe("core regressions", () => {
   it("uses the documented reference resolution default", () => {
     expect(getJsonSchemaRefParserDefaultOptions().dereference.externalReferenceResolution).toBe("relative");
   });
+
+  it("supports the exported dereference helper with an already resolved registry and partial options", async () => {
+    const schema = {
+      base: { properties: { first: { type: "string" } } },
+      alias: { $ref: "#/base", properties: { second: { type: "number" } } },
+    };
+    const parser = new $RefParser();
+    await parser.resolve(schema);
+    dereferenceInternal(parser, {});
+    expect(schema.alias).toEqual({ properties: { first: { type: "string" }, second: { type: "number" } } });
+    expect(schema.base).toEqual({ properties: { first: { type: "string" } } });
+  });
+
+  it("reports malformed file URIs with their original encoded path", async () => {
+    const url = "file:///schemas/%FF.json";
+    await expect(FileResolver.read({ url, extension: ".json", hash: "" })).rejects.toMatchObject({
+      code: "ERESOLVER",
+      source: url,
+      message: expect.stringContaining(`Malformed URI: ${url}`),
+    });
+  });
+
+  it("provides a file-specific fallback for resolver errors without a message", () => {
+    const source = "mem://fixtures/schema.json";
+    expect(new ResolverError({ code: 404 }, source)).toMatchObject({
+      source,
+      message: `Error reading file "${source}"`,
+      ioErrorCode: "404",
+    });
+  });
+
+  it.each(["bundle", "dereference"] as const)("allows callers to extend the default %s matcher", async (operation) => {
+    const match = getJsonSchemaRefParserDefaultOptions()[operation].excludedPathMatcher;
+    assert(match);
+    const schema = {
+      label: { type: "string" },
+      alias: { $ref: "#/label" },
+      used: { $ref: "#/alias" },
+      example: { $ref: "#/alias" },
+    };
+    const excludedPathMatcher = (path: string, value?: unknown) => match(path, value) || path === "#/example";
+    const result = await $RefParser[operation]<typeof schema>(schema, { [operation]: { excludedPathMatcher } });
+    expect(result.used).toEqual(operation === "bundle" ? { $ref: "#/label" } : { type: "string" });
+    expect(result.example).toEqual({ $ref: "#/alias" });
+  });
+
+  it("ignores reserved option names while retaining ordinary plugin settings", () => {
+    const options = getNewOptions({ resolve: { prototype: false, constructor: false, file: false } });
+    expect(options.resolve.file).toBe(false);
+    expect(Object.hasOwn(options.resolve, "prototype")).toBe(false);
+    expect(Object.hasOwn(options.resolve, "constructor")).toBe(false);
+  });
+
+  it.each([undefined, null])(
+    "rejects a missing schema (%s) before replacing the last parsed document",
+    async (input) => {
+      const parser = new $RefParser();
+      const previous = await parser.parse({ title: "Previous schema" });
+      await expect(parser.parse(input)).rejects.toThrow(`Expected a file path, URL, or object. Got ${input}`);
+      expect(parser.schema).toBe(previous);
+      expect(parser.$refs.get("#")).toBe(previous);
+    },
+  );
 
   describe("boolean schemas", () => {
     it.each([false, true])("accepts %s through every public operation", async (input) => {
@@ -79,6 +147,19 @@ describe("core regressions", () => {
   });
 
   describe("plugin execution", () => {
+    it("places unordered plugins last in registration order and skips disabled entries", () => {
+      expect(all(undefined)).toEqual([]);
+      const plugins = all<{ order?: number; name?: string }>({
+        first: {},
+        disabled: false,
+        zero: { order: 0 },
+        second: {},
+        default: true,
+        middle: { order: 50 },
+      });
+      expect(sort(plugins).map(({ name }) => name)).toEqual(["zero", "middle", "first", "second"]);
+    });
+
     it("keeps explicitly enabled built-in plugins", async () => {
       const result = await $RefParser.parse("memory://host/schema.json", {
         resolve: { memory: { canRead: /^memory:/, read: '{"type":"number"}' } },
@@ -287,6 +368,18 @@ describe("core regressions", () => {
       expect(
         binaryParser.canParse({ url: "image.png?download=1", data: Buffer.from([1]), extension: ".png", hash: "" }),
       ).toBe(true);
+    });
+
+    it("reports the file when a custom matcher sends non-text data to the text parser", async () => {
+      const url = "mem://docs/notes.txt";
+      const error = await helper.rejection(
+        $RefParser.parse(url, {
+          resolve: { memory: { canRead: ".txt", read: { content: "already parsed" } } },
+          parse: { text: { canParse: true } },
+        }),
+        ParserError,
+      );
+      expect(error).toMatchObject({ code: "EPARSER", source: url, message: `Error parsing ${url}: data is not text` });
     });
 
     it("accepts binary resolver output without coercing invalid objects to bytes", () => {

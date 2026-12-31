@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { lookup } from "../utils/bundle.js";
+import { assertPathsFit } from "../../lib/util/limits.js";
 import $RefParser, { $Refs, JSONParserError, JSONParserErrorGroup } from "../../lib/index.js";
 
 const root = "mem://schemas/root.json";
@@ -18,6 +19,18 @@ function nestedPointers() {
 }
 
 describe("reference work per operation", () => {
+  it("uses the escaped child key when a scalar is on the path length boundary", () => {
+    const parent = "#" + "/a".repeat(499);
+    const prefix = "x".repeat(98_999);
+    // At depth 500 there is room for 100,000 characters including the separator.
+    expect(() => assertPathsFit(500, parent, prefix + "x")).not.toThrow();
+    for (const suffix of ["~", "/", "%"]) {
+      expect(() => assertPathsFit(500, parent, prefix + suffix)).toThrow(
+        new RangeError(`The paths of nested references are too long at ${parent.slice(0, 100)}...`),
+      );
+    }
+  });
+
   it("counts the final check of long direct bundle pointers", async () => {
     const path = Array.from({ length: 50 }, () => "a");
     const target = path.reduce<object>((value, key) => ({ [key]: value }), { type: "string" });
@@ -244,5 +257,26 @@ describe("reference work per operation", () => {
     }
     const group = new JSONParserErrorGroup(parser);
     expect(group.errors.map((error) => error.path?.at(-1))).toEqual(["a", "b"]);
+  });
+
+  it("flattens error groups once and only collects errors on registered documents", () => {
+    const source = new $RefParser();
+    const document = source.$refs._add(root);
+    const first = new JSONParserError("First", root);
+    const second = new JSONParserError("Second", root);
+    document.addError(first);
+    document.addError(second);
+    const group = new JSONParserErrorGroup(source);
+
+    const parser = new $RefParser();
+    const destination = parser.$refs._add(root);
+    destination.addError(first);
+    destination.addError(group);
+    const inherited = source.$refs._add("mem://schemas/unrelated.json");
+    inherited.addError(new JSONParserError("Unrelated", inherited.path));
+    Object.setPrototypeOf(parser.$refs._$refs, { [inherited.path]: inherited });
+
+    expect(destination.errors).toEqual([first, second]);
+    expect(new JSONParserErrorGroup(parser).errors).toEqual([first, second]);
   });
 });

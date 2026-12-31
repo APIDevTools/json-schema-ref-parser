@@ -31,6 +31,34 @@ function options(documents: Record<string, object>) {
 }
 
 describe("extended reference sibling scopes", () => {
+  for (const cloneReferences of [false, true]) {
+    it.each([false, true])(
+      `resolves the overriding reference in its own document (base first: %s, clone: ${cloneReferences})`,
+      async (baseFirst) => {
+        const base = { $ref: target };
+        const extended = { $ref: target, properties: { field: { $ref: "child.json" } } };
+        const selected = { $ref: "#/extended/properties/field" };
+        const input = baseFirst ? { base, selected, extended } : { extended, selected, base };
+        const result = await $RefParser.dereference<{
+          base: { properties: { field: Leaf } };
+          extended: { properties: { field: Leaf } };
+          selected: Leaf;
+        }>(root, input, {
+          ...options({
+            [target]: { properties: { field: { $ref: "child.json", description: "Inherited" } } },
+            "https://example.com/target/child.json": { type: "number", minimum: 1 },
+            "https://example.com/source/child.json": { type: "string", minLength: 2 },
+          }),
+          dereference: { cloneReferences },
+        });
+        expect(result.base.properties.field).toEqual({ type: "number", minimum: 1, description: "Inherited" });
+        expect(result.extended.properties.field).toEqual({ type: "string", minLength: 2, description: "Inherited" });
+        expect(result.selected).toEqual(result.extended.properties.field);
+        expect(result.extended.properties.field).not.toBe(result.base.properties.field);
+      },
+    );
+  }
+
   it.each([false, true])("keeps source and inherited nested scopes (cached: %s)", async (cached) => {
     const result = await $RefParser.dereference<ExtendedProperties<{ sibling: Leaf; inherited: Leaf }>>(
       root,

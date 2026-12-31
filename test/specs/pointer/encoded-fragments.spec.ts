@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import $RefParser from "../../../lib/index.js";
+import $RefParser, { $Refs, MissingPointerError } from "../../../lib/index.js";
 import Pointer from "../../../lib/pointer.js";
 
 interface ResolvedFragment<T = { type: string }> {
@@ -13,6 +13,30 @@ interface RecursiveNode {
 }
 
 describe("encoded pointer fragments", () => {
+  it("falls back to the pointer URL until an anonymous document has a scope", () => {
+    const path = "mem://schemas/anonymous.json#/missing";
+    const document = new $Refs()._add("");
+    const pointer = new Pointer(document, path);
+    expect(pointer.scopeBase).toBe("mem://schemas/anonymous.json");
+    expect(pointer.legacyIdScope).toBe(false);
+    expect(() => pointer.resolve({})).toThrow(MissingPointerError);
+    expect(pointer.scopeBase).toBe("mem://schemas/anonymous.json");
+  });
+
+  it("reports invalid fragments against the referring URL or the document itself", () => {
+    const document = new $Refs()._add("mem://schemas/child%20file.json");
+    document.value = {};
+    const path = document.path + "#bad";
+    const pointer = new Pointer(document, path);
+    expect(pointer.scopeBase).toBe(document.path);
+    expect(document.resolve(path, { continueOnError: true }, "mem://schemas/root%20file.json#bad")).toBeNull();
+    expect(document.resolve(path, { continueOnError: true })).toBeNull();
+    expect(document.errors).toMatchObject([
+      { code: "EINVALIDPOINTER", source: "mem://schemas/root file.json" },
+      { code: "EINVALIDPOINTER", source: "mem://schemas/child file.json" },
+    ]);
+  });
+
   it.each(["%2F", "%2f"])("recognizes an encoded leading separator %s", async (separator) => {
     const schema = {
       definitions: { foo: { type: "string" } },

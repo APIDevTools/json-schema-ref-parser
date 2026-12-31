@@ -1,11 +1,40 @@
 /// <reference lib="dom" />
 import { afterEach, describe, expect, it, vi } from "vitest";
-import $RefParser from "../../lib/index.js";
+import $RefParser, { HTTPResolver, ResolverError } from "../../lib/index.js";
 
 const isBrowser = typeof window !== "undefined";
 describe("HTTP options", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("returns an empty buffer for a bodyless fetch response with the timeout disabled", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 204 }));
+    const file = { url: "https://example.com/empty", extension: "", hash: "" };
+    const resolver = { ...HTTPResolver, safeUrlResolver: false, timeout: 0 };
+    delete resolver.maxContentLength;
+    await expect(resolver.read(file)).resolves.toEqual(Buffer.alloc(0));
+    expect(fetchMock.mock.calls[0]?.[1]?.signal).toBeNull();
+  });
+
+  it("preserves the HTTP error if discarding an unread body also fails", async () => {
+    const cancel = vi.fn().mockRejectedValue(new Error("already disconnected"));
+    const response = new Response(new ReadableStream({ cancel }), { status: 503 });
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(response);
+    await expect(
+      $RefParser.parse("https://example.com/schema.json", {
+        resolve: { http: { safeUrlResolver: false } },
+      }),
+    ).rejects.toThrow("HTTP ERROR 503");
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("reports the URL and reason when fetch rejects with a string", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue("offline");
+    const url = "https://example.com/schema.json";
+    const parsing = $RefParser.parse(url, { resolve: { http: { safeUrlResolver: false } } });
+    await expect(parsing).rejects.toBeInstanceOf(ResolverError);
+    await expect(parsing).rejects.toMatchObject({ source: url, message: expect.stringContaining(`${url}: offline`) });
   });
 
   it.each([

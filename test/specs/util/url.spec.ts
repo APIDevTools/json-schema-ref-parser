@@ -17,9 +17,85 @@ describe("URL extensions", () => {
   ])("returns the extension of %s", (file, extension) => {
     expect($url.getExtension(file)).toBe(extension);
   });
+
+  it("keeps a path without a query and removes only a query and its suffix", () => {
+    expect($url.stripQuery("dir/name.json")).toBe("dir/name.json");
+    expect($url.stripQuery("dir/name.json?v=2#item")).toBe("dir/name.json");
+    expect($url.getProtocol(undefined)).toBeUndefined();
+  });
+});
+
+describe("working directory fallbacks", () => {
+  it("uses the page as the base and leaves network resolution to the browser", async () => {
+    const page = "https://app.example/index.html";
+    vi.stubGlobal("window", { location: { href: page } });
+    try {
+      expect($url.cwd()).toBe(page);
+      expect($url.isFileSystemPath("schema.json")).toBe(false);
+      expect($url.isHttp("schema.json")).toBe(true);
+      await expect($url.resolveUrlSafety("schema.json")).resolves.toEqual({ unsafe: false });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("respects a browser process shim without a window", () => {
+    let file: boolean;
+    try {
+      vi.stubGlobal("window", undefined);
+      vi.stubGlobal("process", { browser: true });
+      file = $url.isFileSystemPath("./schema.json");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(file).toBe(false);
+  });
+
+  it("uses the root when both the page URL and process are unavailable", () => {
+    let directory: string;
+    try {
+      vi.stubGlobal("window", undefined);
+      vi.stubGlobal("process", undefined);
+      directory = $url.cwd();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(directory).toBe("/");
+  });
+
+  it.each(["/", "C:\\schemas\\"])("keeps an existing directory separator in %s", (path) => {
+    let directory: string;
+    try {
+      vi.stubGlobal("window", undefined);
+      vi.stubGlobal("process", { cwd: () => path });
+      directory = $url.cwd();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(directory).toBe(path);
+  });
+
+  it.each([
+    ["file:///app/index.html", "file:///app/index.html"],
+    ["about:blank", "about:blank"],
+    ["invalid base", "/"],
+  ])("handles a non-HTTP page at %s", (href, expected) => {
+    vi.stubGlobal("window", { location: { href } });
+    try {
+      expect($url.cwd()).toBe(expected);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("Resolve URL fragments", () => {
+  it("normalizes Windows separators in a path without a query or fragment", () => {
+    expect($url.resolve("https://example.com/root.json", "sub\\dir\\file.json")).toBe(
+      "https://example.com/sub/dir/file.json",
+    );
+  });
+
   it.each(["aaa.nonexistanturl.com", "relative.invalid"])("preserves explicit URL origins for %s", (host) => {
     const root = `https://${host}/schemas/root.json`;
     expect($url.resolve("/local/", root)).toBe(root);
@@ -81,9 +157,25 @@ describe("Convert pointer fragments to error paths", () => {
   });
 });
 
+it.each([null, false, 42, "", "   ", "file:///tmp/schema.json", "data:", "javascript:", "vbscript:"])(
+  "rejects a non-downloadable URL (%s) before resolving a host",
+  async (input) => {
+    expect($url.isUnsafeUrl(input)).toBe(true);
+    await expect($url.resolveUrlSafety(input)).resolves.toEqual({ unsafe: true });
+  },
+);
+
 if (!process.env.BROWSER) {
   describe("Detect unsafe URLs", () => {
     const unsafeUrls = [
+      "https://192.0.0.1/schema.json",
+      "https://198.18.0.1/schema.json",
+      "https://198.19.255.254/schema.json",
+      "//service.local/schema.json",
+      "https://example.com:8080/schema.json",
+      "urn:example:schema",
+      "localhost:8080/schema.json",
+      "service.local/schemas/root.json",
       "http://localhost/schema.json",
       "http://localhost./schema.json",
       "http://127.0.0.1/schema.json",
@@ -116,6 +208,9 @@ if (!process.env.BROWSER) {
     ];
 
     const safeUrls = [
+      "/schemas/root.json",
+      "schemas/root.json",
+      "//cdn.docs.example.com/schema.json",
       "https://example.com/schema.json",
       "https://api.example.com/schema.json",
       "https://8.8.8.8/schema.json",
@@ -133,6 +228,10 @@ if (!process.env.BROWSER) {
 
     it.each(safeUrls)("should allow %s", (safeUrl) => {
       expect($url.isUnsafeUrl(safeUrl)).to.equal(false);
+    });
+
+    it("leaves a custom resolver's URL alone without DNS resolution", async () => {
+      await expect($url.resolveUrlSafety("mem://schemas.example/root.json")).resolves.toEqual({ unsafe: false });
     });
   });
 }
@@ -155,9 +254,27 @@ describe.skipIf(typeof window !== "undefined")("Windows file paths", () => {
     expect($url.fromFileSystemPath("Path\\file.json")).toBe(convertPathToPosix($url.cwd()) + "Path/file.json");
   });
 
+  it("keeps a fully qualified UNC path under the current share without repeating the directory", () => {
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue("\\\\server\\share\\schemas");
+    try {
+      expect($url.fromFileSystemPath("\\\\SERVER\\share\\schemas\\item.json")).toBe("//SERVER/share/schemas/item.json");
+      expect($url.toFileSystemPath("//server/share/schemas/item.json")).toBe("\\\\server\\share\\schemas\\item.json");
+    } finally {
+      cwd.mockRestore();
+    }
+  });
+
   it("decodes a drive letter and normalizes separators", () => {
     expect($url.toFileSystemPath("file:///c%3A/Folder/a%2Bb.json")).toBe("C:\\Folder\\a+b.json");
+    expect($url.toFileSystemPath("file:///c/Folder/name.json")).toBe("C:\\Folder\\name.json");
+    expect($url.toFileSystemPath("file:///c/Folder/name.json", true)).toBe("file:///c:/Folder/name.json");
   });
+});
+
+it("preserves separators in extended-length Windows paths", () => {
+  const extended = "\\\\?\\C:\\long\\file.json";
+  expect(convertPathToPosix(extended)).toBe(extended);
+  expect(convertPathToPosix("C:\\long\\file.json")).toBe("C:/long/file.json");
 });
 
 describe("POSIX file paths", () => {

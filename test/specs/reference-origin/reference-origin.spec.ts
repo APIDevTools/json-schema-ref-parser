@@ -10,6 +10,31 @@ const local = "file:///schemas/local.json";
 const noReaders = { resolve: { file: false, http: false } };
 
 describe.skipIf(typeof window !== "undefined")("reference document origin", () => {
+  it("reports a blocked reference in an unselected part of an external document", async () => {
+    const library = "https://schemas.example/library.json";
+    const fileRead = vi.fn(() => "{}");
+    const load = $RefParser.resolve(
+      remote,
+      { entry: { $ref: "library.json#/selected" } },
+      {
+        continueOnError: true,
+        resolveExcludedPathMatcher: () => false,
+        resolve: {
+          file: { read: fileRead },
+          http: false,
+          memory: {
+            canRead: (file) => file.url === library,
+            read: { selected: { type: "number" }, unselected: { $ref: local } },
+          },
+        },
+      },
+    );
+    await expect(load).rejects.toMatchObject({
+      errors: [{ code: "ERESOLVER", source: library, path: ["unselected"] }],
+    });
+    expect(fileRead).not.toHaveBeenCalled();
+  });
+
   for (const operation of ["resolve", "bundle", "dereference"] as const) {
     it(`respects resolve.file: false for a schema object during ${operation}`, async () => {
       const file = path.url("test/specs/resolvers/definitions/pet.yaml");

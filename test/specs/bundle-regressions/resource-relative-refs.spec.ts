@@ -32,6 +32,27 @@ async function relocate<T extends object>(schema: unknown) {
 }
 
 describe("bundling resource-relative references", () => {
+  it.each([
+    ["../", "./"],
+    ["../team:blue", "mem://schemas/api/team:blue"],
+  ])("keeps the canonical resource address when moving %s", async (id, expected) => {
+    const root = "mem://schemas/api/root.json";
+    const input = { $id: root, imported: { $ref: "nested/child.json" } };
+    const bundled = await $RefParser.bundle(root, input, {
+      resolve: resolverFor({
+        "mem://schemas/api/nested/child.json": {
+          $id: id,
+          label: { type: "string" },
+          selected: { $ref: "#/label" },
+        },
+      }),
+    });
+    expect(bundled).toMatchObject({ imported: { $id: expected } });
+    const { imported } = await relocate<{ imported: { label: object; selected: object } }>(bundled);
+    expect(imported.selected).toEqual({ type: "string" });
+    expect(imported.selected).toBe(imported.label);
+  });
+
   it("uses the draft of the inlined root when locating nested resources", async () => {
     interface InnerDocument<T> {
       definitions: { inner: { properties: { a: typeof payload; b: T } } };

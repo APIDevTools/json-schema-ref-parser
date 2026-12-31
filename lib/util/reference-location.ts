@@ -1,5 +1,5 @@
 import { getSchemaBasePath, getSchemaIdMode, type LegacyIdScope } from "./schema-resources.js";
-import type { LookupSteps } from "./limits.js";
+import type { LookupSteps, ReferenceSources } from "./limits.js";
 import { isObject } from "./object.js";
 import { cwd, encodePointerToken } from "./url.js";
 
@@ -29,28 +29,6 @@ export function referenceBase(
 
 // Metadata belongs to a parser's reference registry, never to the user's schema.
 const mergedLocations = new WeakMap<object, WeakMap<object, ReferenceLocation>>();
-
-// Replacing a reference with a primitive removes all of its siblings. Keep
-// their source for other pointers until this dereference operation finishes.
-const scalarSources = new WeakMap<object, WeakMap<object, Map<string, object>>>();
-
-export function rememberScalarSource(options: object, parent: object, key: string, source: object) {
-  let parents = scalarSources.get(options);
-  if (!parents) {
-    parents = new WeakMap();
-    scalarSources.set(options, parents);
-  }
-  let sources = parents.get(parent);
-  if (!sources) {
-    sources = new Map();
-    parents.set(parent, sources);
-  }
-  sources.set(key, source);
-}
-
-export function getScalarSource(options: object, parent: object, key: string) {
-  return scalarSources.get(options)?.get(parent)?.get(key);
-}
 
 export function getReferenceLocation(owner: object, value: unknown): ReferenceLocation | undefined {
   return isObject(value) ? mergedLocations.get(owner)?.get(value) : undefined;
@@ -93,6 +71,7 @@ export function locateMergedValue(
   target: ReferenceLocation,
   source: ReferenceLocation,
   mergeKeys: boolean,
+  sources?: ReferenceSources,
   ignoreSourceRef = true,
 ): ReferenceLocation {
   if (!isObject(value) || !isObject(target.value) || !isObject(source.value)) {
@@ -122,12 +101,13 @@ export function locateMergedValue(
         return locateChild(owner, source, key, childValue, steps);
       }
 
-      const sourceValue = sourceObject[key];
+      const sourceValue = sources?.get(sourceObject)?.get(key) ?? sourceObject[key];
       const sourceChild = locateChild(owner, source, key, sourceValue, steps);
       if (!isObject(sourceValue) || Array.isArray(sourceValue)) {
         return { ...sourceChild, value: childValue };
       }
-      const targetValue = Object.hasOwn(targetObject, key) ? targetObject[key] : undefined;
+      const targetValue =
+        sources?.get(targetObject)?.get(key) ?? (Object.hasOwn(targetObject, key) ? targetObject[key] : undefined);
       if (isObject(targetValue) && !Array.isArray(targetValue)) {
         const known = getReferenceLocation(owner, childValue);
         if (known) {
@@ -137,7 +117,7 @@ export function locateMergedValue(
           steps?.add(1);
         }
         const targetChild = locateChild(owner, target, key, targetValue, steps);
-        return locateMergedValue(owner, childValue, targetChild, sourceChild, true, false);
+        return locateMergedValue(owner, childValue, targetChild, sourceChild, true, sources, false);
       }
 
       return { ...sourceChild, value: childValue };

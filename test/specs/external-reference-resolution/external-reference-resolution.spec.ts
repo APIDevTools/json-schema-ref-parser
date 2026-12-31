@@ -15,6 +15,30 @@ interface ResolvedSchema {
 }
 
 describe("externalReferenceResolution option (issue #384)", () => {
+  it("uses the working directory for unselected siblings during the full-document pass", async () => {
+    const library = "mem://example/nested/library.json";
+    const refs = await $RefParser.resolve(
+      "mem://example/root.json",
+      { item: { $ref: library + "#/selected" } },
+      {
+        resolveExcludedPathMatcher: () => false,
+        dereference: { externalReferenceResolution: "root" },
+        resolve: {
+          http: false,
+          file: false,
+          memory: {
+            canRead: true,
+            read: ({ url }) =>
+              url === library ? { selected: { type: "string" }, sibling: { $ref: "extra.json" } } : { type: "integer" },
+          },
+        },
+      },
+    );
+    expect(refs.paths()).toContain(path.unixify(path.abs("extra.json")));
+    expect(refs.paths()).not.toContain("mem://example/nested/extra.json");
+    expect(refs.get(library + "#/selected")).toEqual({ type: "string" });
+  });
+
   it.each(["bundle", "dereference"] as const)("uses the root for indirect references during %s", async (operation) => {
     const options = {
       resolve: { file: false, http: false, memory: { canRead: true, read: { type: "integer" } } },

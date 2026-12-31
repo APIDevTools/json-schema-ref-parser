@@ -2,6 +2,28 @@ import { describe, expect, it } from "vitest";
 import $RefParser, { type FileInfo } from "../../../lib/index.js";
 
 describe("cloned references with path exclusions", () => {
+  it("discards deferred child writes when a circular clone is ignored", async () => {
+    const schema = {
+      entry: { $ref: "#/node" },
+      node: { label: { $ref: "#/label" }, next: { $ref: "#/node" } },
+      label: { type: "string" },
+    };
+    const original = structuredClone(schema);
+    const replacements: string[] = [];
+    const parser = new $RefParser();
+    const result = await parser.dereference(schema, {
+      dereference: {
+        cloneReferences: true,
+        circular: "ignore",
+        excludedPathMatcher: (path) => path === "#/node",
+        onDereference: (ref) => replacements.push(ref),
+      },
+    });
+    expect(parser.$refs.circular).toBe(true);
+    expect(result).toEqual(original);
+    expect(replacements).toEqual([]);
+  });
+
   for (const definitionFirst of [false, true]) {
     for (const excludedFirst of [false, true]) {
       it(`matches each clone independently (definition first: ${definitionFirst}, excluded first: ${excludedFirst})`, async () => {

@@ -1,9 +1,10 @@
 /// <reference lib="dom" />
 import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
-import { gzipSync } from "node:zlib";
+import { deflateSync, gzipSync } from "node:zlib";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import $RefParser, { HTTPResolver } from "../../lib/index.js";
+import { resolveUrlSafety } from "../../lib/util/url.js";
 
 const lookupMock = vi.hoisted(() => vi.fn());
 const httpsRequestMock = vi.hoisted(() => vi.fn());
@@ -24,7 +25,7 @@ interface PinnedRequestOptions {
   headers: Record<string, string>;
   lookup: (
     hostname: string,
-    options: { all: boolean; family: number },
+    options: { all: boolean; family?: number | "IPv4" | "IPv6" },
     callback: (
       error: Error | null,
       addresses: string | Array<{ address: string; family: number }>,
@@ -87,6 +88,14 @@ describe.skipIf(isBrowser)("HTTP request security", () => {
     vi.restoreAllMocks();
     lookupMock.mockReset();
     httpsRequestMock.mockReset();
+  });
+
+  it("resolves a protocol-relative hostname with the same lookup options as an absolute URL", async () => {
+    await expect(resolveUrlSafety("//trusted.example/schema.json")).resolves.toEqual({
+      unsafe: false,
+      addresses: [{ address: "93.184.216.34", family: 4 }],
+    });
+    expect(lookupMock).toHaveBeenCalledExactlyOnceWith("trusted.example", { all: true, verbatim: true });
   });
 
   it("blocks hostnames that resolve to a private address before fetching", async () => {
@@ -200,6 +209,15 @@ describe.skipIf(isBrowser)("HTTP request security", () => {
       { address: "2606:2800:220:1:248:1893:25c8:1946", family: 6 },
     ]);
     await expect(lookupAll("other.example")).rejects.toThrow("No validated address is available for other.example");
+    const callback = vi.fn();
+    lookup("trusted.example", { all: false }, callback);
+    lookup("trusted.example", { all: false, family: "IPv6" }, callback);
+    lookup("trusted.example", { all: false, family: "IPv4" }, callback);
+    expect(callback.mock.calls).toEqual([
+      [null, "93.184.216.34", 4],
+      [null, "2606:2800:220:1:248:1893:25c8:1946", 6],
+      [null, "93.184.216.34", 4],
+    ]);
     expect(agent).toBe(false);
     expect(autoSelectFamily).toBe(true);
   });
@@ -261,6 +279,56 @@ describe.skipIf(isBrowser)("HTTP request security", () => {
 
     const parser = new $RefParser();
     await expect(parser.parse("https://trusted.example/schema.json")).resolves.toEqual({ type: "string" });
+  });
+
+  it("reports a missing redirect location and disposes of the unread body", async () => {
+    const response = fakeResponse(302, {}, stalledBody());
+    mockRequestOnce(response);
+    await expect($RefParser.parse("https://trusted.example/schema.json")).rejects.toThrow(
+      "HTTP 302 redirect with no location header",
+    );
+    expect(response.destroyed).toBe(true);
+    expect(httpsRequestMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([204, 205])("ignores content encoding on a bodyless HTTP %i response", async (status) => {
+    mockRequestOnce(fakeResponse(status, { "content-encoding": "compress" }));
+    const resolver = { ...HTTPResolver, timeout: 0 };
+    const file = { url: "https://trusted.example/empty", extension: "", hash: "" };
+    await expect(resolver.read(file)).resolves.toEqual(Buffer.alloc(0));
+    expect(requestOptions(0)).not.toHaveProperty("signal");
+  });
+
+  it("rejects an unsupported content encoding before reading the body", async () => {
+    const response = fakeResponse(200, { "content-encoding": "gzip, Compress" }, stalledBody());
+    mockRequestOnce(response);
+    await expect($RefParser.parse("https://trusted.example/schema.json")).rejects.toThrow(
+      "Unsupported content-encoding: compress",
+    );
+    expect(response.destroyed).toBe(true);
+  });
+
+  it("rejects a response already closed before the first read", async () => {
+    const response = fakeResponse(200);
+    response.destroy();
+    mockRequestOnce(response);
+    await expect($RefParser.parse("https://trusted.example/schema.json")).rejects.toThrow(
+      "The connection was closed before the response body was complete",
+    );
+  });
+
+  it("accepts an empty deflate response without waiting for a header", async () => {
+    mockRequestOnce(fakeResponse(200, { "content-encoding": "deflate" }));
+    const file = { url: "https://trusted.example/empty", extension: "", hash: "" };
+    await expect(HTTPResolver.read(file)).resolves.toEqual(Buffer.alloc(0));
+  });
+
+  it("decodes a deflate header split across chunks", async () => {
+    const schema = { type: "string", description: "x".repeat(256 * 1024) };
+    const compressed = deflateSync(JSON.stringify(schema));
+    const stream = Readable.from([Buffer.alloc(0), compressed.subarray(0, 1), compressed.subarray(1)]);
+    mockRequestOnce(fakeResponse(200, { "content-encoding": "deflate" }, stream));
+    await expect($RefParser.parse("https://trusted.example/schema.json")).resolves.toEqual(schema);
   });
 
   it("rejects an invalid HTTP status", async () => {

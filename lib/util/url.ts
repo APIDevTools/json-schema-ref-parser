@@ -1,3 +1,4 @@
+import { parseIPv4Address, parseIPv6Address, type IPv4Address, type IPv6Address } from "./ip-address.js";
 import { importNodeModule } from "./node.js";
 import convertPathToPosix from "./convert-path-to-posix.js";
 import { isWindows } from "./is-windows.js";
@@ -358,32 +359,10 @@ function normalizeHostname(hostname: string): string {
   return normalizedHostname;
 }
 
-function parseIPv4Address(ip: string): number[] | undefined {
-  const parts = ip.split(".");
-
-  if (parts.length !== 4) {
-    return undefined;
-  }
-
-  const octets = parts.map((part) => {
-    if (!/^\d+$/.test(part)) {
-      return Number.NaN;
-    }
-
-    return Number(part);
-  });
-
-  if (octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
-    return undefined;
-  }
-
-  return octets;
-}
-
 /**
  * Helper function to check if an IPv4 address is in a non-public range.
  */
-function isUnsafeIPv4Address([a, b, c]: number[]): boolean {
+function isUnsafeIPv4Address([a, b, c]: IPv4Address): boolean {
   return (
     a === 0 ||
     a === 10 ||
@@ -398,81 +377,10 @@ function isUnsafeIPv4Address([a, b, c]: number[]): boolean {
   );
 }
 
-function parseIPv6Address(ip: string): number[] | undefined {
-  if (!ip.includes(":")) {
-    return undefined;
-  }
-
-  let normalizedIP = ip;
-  const lastSeparator = normalizedIP.lastIndexOf(":");
-  const possibleIPv4 = normalizedIP.slice(lastSeparator + 1);
-
-  if (possibleIPv4.includes(".")) {
-    const ipv4 = parseIPv4Address(possibleIPv4);
-
-    if (!ipv4) {
-      return undefined;
-    }
-
-    const firstGroup = ipv4[0] * 256 + ipv4[1];
-    const secondGroup = ipv4[2] * 256 + ipv4[3];
-    normalizedIP = `${normalizedIP.slice(0, lastSeparator + 1)}${firstGroup.toString(16)}:${secondGroup.toString(16)}`;
-  }
-
-  const halves = normalizedIP.split("::");
-
-  if (halves.length > 2) {
-    return undefined;
-  }
-
-  const head = parseIPv6Groups(halves[0]);
-  const tail = halves.length === 2 ? parseIPv6Groups(halves[1]) : [];
-
-  if (!head || !tail) {
-    return undefined;
-  }
-
-  if (halves.length === 1) {
-    return head.length === 8 ? head : undefined;
-  }
-
-  const missingGroups = 8 - head.length - tail.length;
-
-  if (missingGroups < 1) {
-    return undefined;
-  }
-
-  return [...head, ...Array<number>(missingGroups).fill(0), ...tail];
-}
-
-function parseIPv6Groups(groups: string): number[] | undefined {
-  if (!groups) {
-    return [];
-  }
-
-  const parsedGroups = groups.split(":").map((group) => {
-    if (!/^[\da-f]{1,4}$/i.test(group)) {
-      return Number.NaN;
-    }
-
-    return Number.parseInt(group, 16);
-  });
-
-  if (parsedGroups.some((group) => !Number.isInteger(group) || group < 0 || group > 0xffff)) {
-    return undefined;
-  }
-
-  return parsedGroups;
-}
-
 /**
  * Helper function to check if an IPv6 address is in a non-public range.
  */
-function isUnsafeIPv6Address(groups: number[]): boolean {
-  if (groups.length !== 8) {
-    return false;
-  }
-
+function isUnsafeIPv6Address(groups: IPv6Address): boolean {
   const isUnspecified = groups.every((group) => group === 0);
   const isLoopback = groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1;
   const isUniqueLocal = (groups[0] & 0xfe00) === 0xfc00;

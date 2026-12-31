@@ -14,7 +14,7 @@ import {
 import { safeDecodeURI, safePointerToPath, stripHash, getHash } from "./util/url.js";
 import type $Refs from "./refs.js";
 import type { ParserOptions } from "./options.js";
-import { Budget, type LookupSteps, OperationLimits, ResolutionContext } from "./util/limits.js";
+import { Budget, type LookupSteps, type ReferenceSources, OperationLimits, ResolutionContext } from "./util/limits.js";
 import type { LegacyIdScope } from "./util/schema-resources.js";
 import type { JSONSchema, JSONValue } from "./types/index.js";
 
@@ -49,6 +49,9 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
 
   /** Whether identifiers can change the base URI within this document. */
   dynamicIdScope = false;
+
+  /** Unknown until a full walk checks for references with object-valued siblings. */
+  hasMergeableRefs?: boolean;
 
   /** The resource's inherited legacy identifier rules, if any. */
   legacyIdScope: LegacyIdScope = false;
@@ -159,6 +162,7 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
     resolvedValue: unknown,
     options?: O,
     budget?: Budget,
+    sources?: ReferenceSources,
   ): unknown {
     if (!isObject(resolvedValue) || !$Ref.isExtended$Ref($ref)) {
       return resolvedValue;
@@ -175,10 +179,14 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
     for (const key of Object.keys(resolvedValue)) {
       if (!Object.hasOwn(merged, key)) {
         defineDataProperty(merged, key, resolvedValue[key], budget);
-      } else if (mergeKeys && isObject(merged[key])) {
-        const target = resolvedValue[key];
+      } else if (mergeKeys) {
+        const source = sources?.get($ref)?.get(key) ?? merged[key];
+        if (!isObject(source)) {
+          continue;
+        }
+        const target = sources?.get(resolvedValue)?.get(key) ?? resolvedValue[key];
         if (isObject(target)) {
-          defineDataProperty(merged, key, deepMerge(target, merged[key], budget), budget);
+          defineDataProperty(merged, key, deepMerge(target, source, budget, sources), budget);
         }
       }
     }
@@ -190,6 +198,7 @@ function deepMerge(
   target: Record<string, unknown>,
   source: Record<string, unknown>,
   budget: Budget,
+  sources?: ReferenceSources,
   parent?: MergeChain<object>,
 ): object {
   // Arrays are replacement values, including when an object replaces a target array.
@@ -204,14 +213,14 @@ function deepMerge(
   const output = cloneEnumerableProperties(target, budget);
   const chain = { target, source, value: output, parent };
   for (const key of Object.keys(source)) {
-    let value = source[key];
+    let value = sources?.get(source)?.get(key) ?? source[key];
     if (isObject(value) && Array.isArray(value)) {
       value = cloneEnumerableProperties(value, budget);
     } else if (isObject(value) && Object.hasOwn(output, key)) {
       // The shallow copy already holds the getter's value.
-      const previous: unknown = Reflect.get(output, key);
+      const previous: unknown = sources?.get(target)?.get(key) ?? Reflect.get(output, key);
       if (isObject(previous)) {
-        value = deepMerge(previous, value, budget, chain);
+        value = deepMerge(previous, value, budget, sources, chain);
       }
     }
     defineDataProperty(output, key, value, budget);

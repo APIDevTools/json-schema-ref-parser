@@ -224,14 +224,30 @@ export class LookupSteps {
   }
 }
 
+export type ReferenceSources = WeakMap<object, Map<string, Record<string, unknown>>>;
+
 /** Shared only by the pointer lookups of one bundle or dereference pass, or of one call to `$refs`. */
 export class ResolutionContext {
   private readonly chains = new Map<string, { next: string; path: string; indirections: number }>();
   /** The steps of the lookup in progress */
   readonly lookup: LookupSteps;
 
+  // An earlier in-place replacement must not change the siblings a later
+  // merge sees. Keep the authored slots for just this dereference pass.
+  sources?: ReferenceSources;
+
   constructor(readonly limits = new OperationLimits()) {
     this.lookup = new LookupSteps(limits.steps);
+  }
+
+  rememberSource(parent: object, key: string, value: Record<string, unknown>) {
+    const sources: ReferenceSources = (this.sources ??= new WeakMap());
+    let properties = sources.get(parent);
+    if (!properties) {
+      properties = new Map();
+      sources.set(parent, properties);
+    }
+    properties.set(key, value);
   }
 
   /** Walk overlong chains normally to report the exact link that exceeds maxDepth. */

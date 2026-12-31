@@ -28,6 +28,90 @@ function restoreBundle<Schema extends object>(schema: unknown) {
 }
 
 describe("bundling extended recursive external sub-paths (issue #435)", () => {
+  it("uses a Swagger definition for a recursive directory URL without a filename", async () => {
+    const schema = {
+      swagger: "2.0",
+      definitions: {
+        resource: { type: "string" },
+        Annotated: { $ref: "trees/", description: "Root only" },
+      },
+    };
+    const bundle = await $RefParser.bundle(rootUrl, schema, {
+      resolve: resolverFor({
+        "mem://schemas/trees/": { type: "object", properties: { next: { $ref: "#" } } },
+      }),
+    });
+    expect(bundle).toMatchObject({
+      definitions: {
+        resource: { type: "string" },
+        "resource-2": { type: "object", properties: { next: { $ref: "#/definitions/resource-2" } } },
+        Annotated: { $ref: "#/definitions/resource-2", description: "Root only" },
+      },
+    });
+    expect(bundle).not.toHaveProperty("$defs");
+    interface Tree {
+      properties: { next: Tree };
+    }
+    const { definitions } = await restoreBundle<{ definitions: { Annotated: Tree; "resource-2": Tree } }>(bundle);
+    expect(definitions.Annotated.properties.next).toBe(definitions["resource-2"]);
+    expect(definitions["resource-2"].properties.next).toBe(definitions["resource-2"]);
+    expect(definitions["resource-2"]).not.toHaveProperty("description");
+  });
+
+  it("rewrites other internal pointers retained in a copied recursive ancestor", async () => {
+    const bundled = await $RefParser.bundle(
+      rootUrl,
+      { children: { $ref: "tree.json#/properties/children", maxItems: 1 } },
+      {
+        resolve: resolverFor({
+          [treeUrl]: {
+            type: "object",
+            definitions: { label: { type: "string" } },
+            properties: {
+              children: { type: "array", items: { $ref: "#" } },
+              labels: { type: "array", items: { anyOf: [{ $ref: "#/definitions/label" }, { type: "null" }] } },
+            },
+          },
+        }),
+      },
+    );
+    interface Tree {
+      definitions: { label: { type: string } };
+      properties: {
+        children: { items: Tree };
+        labels: { items: { anyOf: object[] } };
+      };
+    }
+    const { children } = await restoreBundle<{ children: { items: Tree; maxItems: number } }>(bundled);
+    const tree = children.items;
+    expect(children.maxItems).toBe(1);
+    expect(tree.properties.children).not.toHaveProperty("maxItems");
+    expect(tree.properties.children.items).toBe(tree);
+    expect(tree.properties.labels.items.anyOf).toEqual([{ type: "string" }, { type: "null" }]);
+    expect(tree.properties.labels.items.anyOf[0]).toBe(tree.definitions.label);
+  });
+
+  it("preserves an existing object cycle while converting reference cycles to pointers", async () => {
+    interface Metadata {
+      self?: Metadata;
+    }
+    const metadata: Metadata = {};
+    metadata.self = metadata;
+    const tree = {
+      metadata,
+      properties: { children: { type: "array", items: { $ref: "#" } } },
+    };
+    const bundled = await $RefParser.bundle<{ children: { items: typeof tree } }>(
+      rootUrl,
+      { children: { $ref: "tree.json#/properties/children", maxItems: 1 } },
+      { resolve: { mem: { canRead: /^mem:/, read: () => tree } } },
+    );
+    const copied = bundled.children.items;
+    expect(copied.metadata.self).toBe(copied.metadata);
+    expect(copied.properties.children.items).toEqual({ $ref: "#/children/items" });
+    expect(copied.properties.children).not.toHaveProperty("maxItems");
+  });
+
   it("preserves escaped pointer tokens while retaining a recursive source", async () => {
     const bundled = await $RefParser.bundle(
       rootUrl,
@@ -92,6 +176,38 @@ describe("bundling extended recursive external sub-paths (issue #435)", () => {
   });
 
   for (const optimizeInternalRefs of [true, false]) {
+    it(`retains a self-reference under an overridden child (optimizeInternalRefs: ${optimizeInternalRefs})`, async () => {
+      interface Branch {
+        name: string;
+        next: Branch;
+      }
+      const schema = { tree: { $ref: "tree.json", left: { name: "Local left" }, right: { name: "Local right" } } };
+      const options = {
+        resolve: resolverFor({
+          [treeUrl]: {
+            left: { name: "Original left", next: { $ref: "#/left" } },
+            right: { name: "Original right", next: { $ref: "#/right" } },
+          },
+        }),
+        bundle: { optimizeInternalRefs },
+        mutateInputSchema: false,
+      };
+      interface Schema {
+        tree: { left: Branch; right: Branch };
+      }
+      const direct = await $RefParser.dereference<Schema>(rootUrl, schema, options);
+      const bundled = await $RefParser.bundle(rootUrl, schema, options);
+      const reopened = await restoreBundle<Schema>(bundled);
+      for (const { tree } of [direct, reopened]) {
+        for (const key of ["left", "right"] as const) {
+          expect(tree[key].name).toBe(`Local ${key}`);
+          expect(tree[key].next.name).toBe(`Original ${key}`);
+          expect(tree[key].next.next).toBe(tree[key].next);
+        }
+        expect(tree.left.next).not.toBe(tree.right.next);
+      }
+    });
+
     it(`keeps sibling constraints out of the recursive source (optimizeInternalRefs: ${optimizeInternalRefs})`, async () => {
       const bundled = await $RefParser.bundle(
         rootUrl,

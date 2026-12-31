@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import $RefParser from "../../lib/index.js";
+import $RefParser, { MissingPointerError } from "../../lib/index.js";
 import path from "../utils/path.js";
 import parsedSchema from "./external/parsed.js";
 import dereferencedSchema from "./external/dereferenced.js";
@@ -18,6 +18,36 @@ describe("$Refs object", () => {
     [requiredString]: parsedSchema.requiredString,
   };
   const files = Object.keys(documents);
+
+  it("distinguishes an empty registry from a loaded document", async () => {
+    const parser = new $RefParser();
+    expect(parser.$refs.paths()).toEqual([]);
+    expect(parser.$refs.exists("#")).toBe(false);
+    expect(() => parser.$refs.get("#")).toThrow("No root document has been registered.");
+    const value = await parser.parse({ type: "object" });
+    expect(parser.$refs.get("#")).toBe(value);
+  });
+
+  it("does not match a prefix within a key containing a slash", async () => {
+    const refs = await $RefParser.resolve({ "items/first": 1, "item/second": 2 });
+    expect(refs.get("#/item/second")).toBe(2);
+    expect(refs.get("#/items/first")).toBe(1);
+    expect(() => refs.get("#/item/first")).toThrow(MissingPointerError);
+  });
+
+  it("rechecks shorter slash keys if a getter removes one during lookup", async () => {
+    const data: Record<string, unknown> = {
+      "a/b": { c: "old" },
+      get "a/b/c"() {
+        delete this["a/b"];
+        return undefined;
+      },
+    };
+    const parser = new $RefParser();
+    await parser.parse(data);
+    expect(() => parser.$refs.get("#/a/b/c")).toThrow(MissingPointerError);
+    expect(Object.hasOwn(data, "a/b")).toBe(false);
+  });
 
   describe("paths", () => {
     it("should only contain the main file when calling `parse()`", async () => {
@@ -191,6 +221,23 @@ describe("$Refs object", () => {
   });
 
   describe("set", () => {
+    it.each([null, false, 0, ""])(
+      "leaves a scalar parent (%s) intact when a nested assignment fails",
+      async (parent) => {
+        const base = "mem://schemas/root.json";
+        const refs = await $RefParser.resolve(base, { parent }, {});
+        for (const pointer of ["#/parent/child", "#/parent/child/grandchild"]) {
+          expect(() => refs.set(pointer, 123)).toThrow(
+            expect.objectContaining({
+              name: "JSONParserError",
+              message: `Error assigning $ref pointer "${base}${pointer}". \nCannot set "child" of a non-object.`,
+            }),
+          );
+        }
+        expect(refs.get("#")).toEqual({ parent });
+      },
+    );
+
     it("should work with absolute paths", async () => {
       const $refs = await $RefParser.resolve(root);
       const $ref = root + "#/properties/name";

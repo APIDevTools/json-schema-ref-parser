@@ -2,6 +2,40 @@ import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 
 describe("Compound schema documents", () => {
+  it("finds an embedded resource after a binary value without scanning the bytes", async () => {
+    const root = "https://schemas.example/root.json";
+    const bytes = new Uint8Array([0, 1, 255]);
+    Object.defineProperty(bytes, "metadata", {
+      enumerable: true,
+      get() {
+        throw new Error("Binary contents should be opaque");
+      },
+    });
+    const resource = { $id: "part.json", type: "string" };
+    const input = { $id: root, bytes, resource, alias: { $ref: "part.json" } };
+    const bundled = await $RefParser.bundle<typeof input>(root, input, { resolve: { http: false, file: false } });
+    expect(bundled.bytes).toBe(bytes);
+    expect(bundled.resource).toBe(resource);
+    expect(bundled.alias).toEqual({ $ref: "part.json" });
+  });
+
+  it("resolves repeated cross-origin identifiers to their first declaration in the document", async () => {
+    const root = "https://schemas.example/root.json";
+    const id = "https://shared.example/part.json";
+    const first = { $id: id, type: "string" };
+    const second = { $id: id, type: "boolean" };
+    const refs = await $RefParser.resolve(
+      root,
+      { $id: root, first, second, item: { $ref: id } },
+      {
+        resolve: { http: false, file: false },
+      },
+    );
+    expect(refs.get("#/item")).toBe(first);
+    expect(refs.get("#/second")).toBe(second);
+    expect(refs.paths()).toEqual([root]);
+  });
+
   it("uses the nested dialect once per pointer lookup", async () => {
     let reads = 0;
     const nested = {
