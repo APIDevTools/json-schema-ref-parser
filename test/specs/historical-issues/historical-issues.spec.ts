@@ -1,10 +1,13 @@
+import { CORE_SCHEMA, load, mergeTag } from "js-yaml";
 import { describe, expect, it } from "vitest";
-import $RefParser, { type FileInfo } from "../../../lib/index.js";
+import $RefParser, { type FileInfo, MissingPointerError, ResolverError } from "../../../lib/index.js";
 import type { DereferencedFixture } from "../../utils/dereferenced-fixture.js";
 import type foo from "./fixtures/foo.json";
-import type definitions from "./fixtures/defs2.json";
 import type sub from "./fixtures/subfolder/sub.json";
 import path from "../../utils/path.js";
+import helper, { resolverFor } from "../../utils/helper.js";
+import { inMemory, root } from "../stoplight/documents.js";
+import { checkReferences, reopenBundle } from "../../utils/bundle.js";
 
 /**
  * Regression tests for historical closed GitHub issues.
@@ -26,10 +29,7 @@ describe("Historical GitHub Issues", () => {
         dereference: { circular: true },
       });
       expect(parser.$refs.circular).to.equal(true);
-      // The self-referencing $ref should be detected as circular
-      expect(result).to.be.an("object");
-      expect(result.properties.foo).toBeDefined();
-      expect(result.properties.foo).not.toBeNull();
+      expect(result.properties.foo).toEqual({ $ref: "#/properties/foo" });
     });
 
     it("Issue #40: circular reference in array items should not cause stack overflow", async () => {
@@ -54,7 +54,7 @@ describe("Historical GitHub Issues", () => {
       const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(schema);
       expect(parser.$refs.circular).to.equal(true);
-      expect(result.properties.part).to.deep.include({ type: "object" });
+      expect(result.properties.part).toBe(result.definitions.MessagePart);
       expect(result.definitions.MessagePart.properties.parts.items).to.equal(result.definitions.MessagePart);
     });
 
@@ -82,7 +82,9 @@ describe("Historical GitHub Issues", () => {
       const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(schema);
       expect(parser.$refs.circular).to.equal(true);
-      expect(result.properties.root.properties.b.properties.a).to.equal(result.definitions.A);
+      expect(result.properties.root).toBe(result.definitions.A);
+      expect(result.properties.root.properties.b).toBe(result.definitions.B);
+      expect(result.properties.root.properties.b.properties.a).toBe(result.definitions.A);
     });
 
     it("Issue #217: pre-circular JS objects should be handled gracefully", async () => {
@@ -118,26 +120,21 @@ describe("Historical GitHub Issues", () => {
       expect(result.properties.pointer.properties.pointer).to.equal(result);
     });
 
-    it("Issue #219: bundle should handle a schema with circular references", async () => {
+    it("Issue #219: can bundle a recursive schema before and after dereferencing", async () => {
       const schema = {
-        definitions: {
-          node: {
-            type: "object",
-            properties: {
-              child: { $ref: "#/definitions/node" },
-            },
-          },
-        },
-        type: "object",
-        properties: {
-          root: { $ref: "#/definitions/node" },
-        },
-      };
-      // Bundling a schema with circular $refs should work
-      const parser = new $RefParser<typeof schema>();
-      const bundled = await parser.bundle(schema);
-      expect(bundled).to.be.an("object");
-      expect(bundled.definitions.node.properties.child.$ref).to.equal("#/definitions/node");
+        definitions: { node: { properties: { child: { $ref: "#/definitions/node" } } } },
+        properties: { root: { $ref: "#/definitions/node" } },
+      } as const;
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
+      const bundled = await parser.bundle(structuredClone(schema));
+      checkReferences(bundled);
+      expect(bundled).toEqual(schema);
+
+      // An existing JavaScript cycle stays a cycle when passed back to bundle().
+      const graph = await parser.dereference(schema);
+      const again = await parser.bundle(graph);
+      expect(again.properties.root).toBe(again.definitions.node);
+      expect(again.definitions.node.properties.child).toBe(again.definitions.node);
     });
 
     it("Issue #271: immediately circular schema should be detected without stack overflow", async () => {
@@ -152,36 +149,29 @@ describe("Historical GitHub Issues", () => {
         },
       };
       const parser = new $RefParser();
-      const result = await parser.dereference(schema);
-
-      expect(result).to.deep.equal(schema);
+      const result = await parser.dereference(structuredClone(schema));
+      expect(result).toEqual(schema);
       expect(parser.$refs.circular).to.equal(true);
     });
 
-    it("Issue #104: circular='ignore' should mark circular flag and leave circular $refs as-is", async () => {
+    it("Issue #104: circular ignore leaves recursive pointers intact and expands unrelated aliases", async () => {
       const schema = {
         definitions: {
-          A: {
-            type: "object",
-            properties: {
-              prop: { $ref: "#/definitions/A" },
-            },
-          },
+          A: { properties: { prop: { $ref: "#/definitions/A" } } },
+          label: { type: "string" },
         },
-        type: "object",
-        properties: {
-          b: { $ref: "#/definitions/A" },
-        },
+        properties: { b: { $ref: "#/definitions/A" }, name: { $ref: "#/definitions/label" } },
       };
-      const parser = new $RefParser<Pick<typeof schema, "definitions">>();
-      const result = await parser.dereference(schema, {
-        dereference: { circular: "ignore" },
+      const parser = new $RefParser<typeof schema>();
+      const result = await parser.dereference(structuredClone(schema), { dereference: { circular: "ignore" } });
+      expect(parser.$refs.circular).toBe(true);
+      expect(result.definitions.A.properties.prop).toEqual({ $ref: "#/definitions/A" });
+      expect(result.properties.b).toEqual({ $ref: "#/definitions/A" });
+      expect(result.properties.name).toBe(result.definitions.label);
+      expect(JSON.parse(JSON.stringify(result))).toEqual({
+        definitions: schema.definitions,
+        properties: { b: schema.properties.b, name: { type: "string" } },
       });
-      expect(parser.$refs.circular).to.equal(true);
-      // Non-circular ref (b -> A) should still be resolved
-      expect(result.definitions.A).to.have.property("type", "object");
-      // The schema should complete without stack overflow
-      expect(result).to.be.an("object");
     });
 
     it("Issue #407: onCircular callback should fire for all circular $ref occurrences", async () => {
@@ -199,7 +189,7 @@ describe("Historical GitHub Issues", () => {
       };
       const circularRefs: string[] = [];
       const parser = new $RefParser();
-      await parser.dereference(schema, {
+      await parser.dereference(root, schema, {
         dereference: {
           circular: "ignore",
           onCircular(refPath: string) {
@@ -208,28 +198,52 @@ describe("Historical GitHub Issues", () => {
         },
       });
       expect(parser.$refs.circular).to.equal(true);
-      // Should fire for each occurrence, not just the first
-      expect(circularRefs.length).to.be.greaterThanOrEqual(2);
+      // Both the root reference and its sibling $defs visit this pair.
+      expect(new Set(circularRefs)).toEqual(
+        new Set([root + "#/$defs/node/properties/child", root + "#/$defs/node/properties/sibling"]),
+      );
     });
 
-    it("Issue #395: deeply recursive schemas should not cause stack overflow (maxDepth)", async () => {
-      // Create a schema with many levels of nesting
+    // Reduced from https://spec.openapis.org/oas/3.2/schema/2025-09-17
+    it("Issue #395: closes both callback and encoding cycles from the OpenAPI 3.2 schema", async () => {
       const schema = {
-        definitions: {
-          deep: {
-            type: "object",
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        $defs: {
+          "path-item": { properties: { get: { $ref: "#/$defs/operation" }, put: { $ref: "#/$defs/operation" } } },
+          operation: {
+            properties: { callbacks: { additionalProperties: { $ref: "#/$defs/callbacks-or-reference" } } },
+          },
+          "callbacks-or-reference": {
+            if: { required: ["$ref"] },
+            then: { $ref: "#/$defs/reference" },
+            else: { $ref: "#/$defs/callbacks" },
+          },
+          reference: { required: ["$ref"] },
+          callbacks: { $ref: "#/$defs/specification-extensions", additionalProperties: { $ref: "#/$defs/path-item" } },
+          "specification-extensions": { patternProperties: { "^x-": true } },
+          encoding: {
             properties: {
-              nested: { $ref: "#/definitions/deep" },
+              encoding: { additionalProperties: { $ref: "#/$defs/encoding" } },
+              prefixEncoding: { items: { $ref: "#/$defs/encoding" } },
+              itemEncoding: { $ref: "#/$defs/encoding" },
             },
           },
         },
-        $ref: "#/definitions/deep",
-      };
-      const parser = new $RefParser();
-      // Should succeed with default maxDepth
-      const result = await parser.dereference(schema);
-      expect(parser.$refs.circular).to.equal(true);
-      expect(result).to.be.an("object");
+      } as const;
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
+      const { $defs } = await parser.dereference(schema);
+      const pathItem = $defs["path-item"];
+      expect(parser.$refs.circular).toBe(true);
+      expect(pathItem.properties.get).toBe($defs.operation);
+      expect(pathItem.properties.put).toBe($defs.operation);
+      const callbacks = $defs.operation.properties.callbacks.additionalProperties;
+      expect(callbacks.then).toBe($defs.reference);
+      expect(callbacks.else.additionalProperties).toBe(pathItem);
+      expect(callbacks.else.patternProperties).toEqual({ "^x-": true });
+      const { encoding } = $defs;
+      expect(encoding.properties.encoding.additionalProperties).toBe(encoding);
+      expect(encoding.properties.prefixEncoding.items).toBe(encoding);
+      expect(encoding.properties.itemEncoding).toBe(encoding);
     });
   });
 
@@ -251,10 +265,13 @@ describe("Historical GitHub Issues", () => {
       };
       const parser = new $RefParser();
       const result = await parser.dereference(schema);
-      expect(result).to.have.property("type", "object");
-      expect(result).to.have.property("additionalProperties", false);
-      expect(result.properties).to.have.property("a");
-      expect(result.properties).to.have.property("b");
+      expect(result).toEqual({
+        $schema: schema.$schema,
+        definitions: schema.definitions,
+        type: "object",
+        additionalProperties: false,
+        properties: { a: { type: "integer" }, b: { type: "integer" } },
+      });
     });
 
     it("Issue #174: $ref at root level should be fully replaced after dereference", async () => {
@@ -270,10 +287,11 @@ describe("Historical GitHub Issues", () => {
       };
       const parser = new $RefParser();
       const result = await parser.dereference(schema);
-      expect(result).to.have.property("type", "string");
+      expect(result).not.toHaveProperty("$ref");
+      expect(result).toEqual({ type: "string", components: schema.components });
     });
 
-    it("Issue #201: root-level $ref to definitions should parse correctly", async () => {
+    it("Issue #201: resolves a root-level $ref and keeps the draft declaration", async () => {
       const schema = {
         $ref: "#/definitions/EmailConfig",
         $schema: "http://json-schema.org/draft-07/schema#",
@@ -290,8 +308,12 @@ describe("Historical GitHub Issues", () => {
       };
       const parser = new $RefParser();
       const result = await parser.dereference(schema);
-      expect(result).to.have.property("additionalProperties", false);
-      expect(result.properties).to.have.property("adminContact");
+      expect(result).toEqual({
+        $schema: schema.$schema,
+        definitions: schema.definitions,
+        additionalProperties: false,
+        properties: { adminContact: { type: "string" } },
+      });
     });
 
     it("Issue #279: top-level $ref to definition should be fully resolved", async () => {
@@ -306,7 +328,7 @@ describe("Historical GitHub Issues", () => {
       };
       const parser = new $RefParser();
       const result = await parser.dereference(schema);
-      expect(result).to.have.property("type", "string");
+      expect(result).toEqual({ $schema: schema.$schema, definitions: schema.definitions, type: "string" });
     });
 
     it("Issue #382: top-level $ref to $defs should not falsely detect circular reference", async () => {
@@ -334,13 +356,15 @@ describe("Historical GitHub Issues", () => {
       expect(result).to.have.property("title", "Top Level Type");
       expect(result).to.have.property("type", "object");
       expect(result.properties.prop1).to.have.property("type", "string");
-      // This is not actually circular
-      expect(parser.$refs.circular).to.equal(false);
+      expect(result.properties.prop1).toBe(result.$defs.PropType);
+      expect(JSON.parse(JSON.stringify(result))).toMatchObject({ properties: { prop1: { type: "string" } } });
+      expect(parser.$refs.circular).toBe(false);
     });
 
     it("Issue #41: direct $ref at root should be resolved", async () => {
       const schema = {
         $schema: "http://json-schema.org/schema#",
+        $id: "test-schema",
         definitions: {
           i_ref_obj: {
             type: "object",
@@ -354,8 +378,14 @@ describe("Historical GitHub Issues", () => {
       };
       const parser = new $RefParser<typeof schema.definitions.i_ref_obj>();
       const result = await parser.dereference(schema);
-      expect(result).to.have.property("type", "object");
-      expect(result.properties.file).to.have.property("type", "string");
+      expect(result).toEqual({
+        $id: "test-schema",
+        $schema: schema.$schema,
+        definitions: schema.definitions,
+        type: "object",
+        required: ["file"],
+        properties: { file: { type: "string" } },
+      });
     });
 
     it("Issue #52: $ref in $ref should not cause path hash duplication", async () => {
@@ -373,10 +403,12 @@ describe("Historical GitHub Issues", () => {
           },
         },
       } as const;
-      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
-      const result = await parser.dereference(schema);
-      expect(result).to.have.property("type", "object");
-      expect(result.properties.content).to.have.property("type", "object");
+      const bundle = await $RefParser.bundle(structuredClone(schema));
+      expect(bundle).toEqual(schema);
+      checkReferences(bundle);
+      const result = await reopenBundle<DereferencedFixture<typeof schema>>(bundle);
+      expect(result.properties.content).toBe(result.definitions.top_level_node);
+      expect(result.properties.content).toEqual({ type: "object" });
     });
 
     it("Issue #259: complex schema with root $ref should dereference", async () => {
@@ -408,8 +440,14 @@ describe("Historical GitHub Issues", () => {
       } as const;
       const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(schema);
-      expect(result.properties.id).to.have.property("type", "integer");
-      expect(result.properties.items.items).to.have.property("type", "object");
+      expect(result).not.toHaveProperty("$ref");
+      expect(result.properties.items.items).toBe(result.definitions.Item);
+      expect(result.properties).toEqual({
+        id: { type: "integer" },
+        price: { type: "number" },
+        byte: { type: "string", format: "binary" },
+        items: { type: "array", items: { type: "object", properties: { name: { type: "string" } } } },
+      });
     });
   });
 
@@ -436,63 +474,58 @@ describe("Historical GitHub Issues", () => {
       const schema = path.rel("test/specs/historical-issues/fixtures/foo.json");
       const bundled = await parser.bundle(schema);
 
-      // The bundled schema should have definitions from bar.json internalized
-      expect(bundled).to.have.property("definitions");
-      expect(bundled.properties.prop).to.have.property("$ref");
-
-      // The $ref should point to a valid internal path
-      const ref = bundled.properties.prop.$ref;
-      expect(ref).to.match(/^#\//);
+      checkReferences(bundled);
+      expect(bundled.properties.prop.$ref).toBe("#/definitions/foodef");
+      expect(await reopenBundle(bundled)).toMatchObject({ properties: { prop: { type: "string" } } });
     });
 
-    it("Issue #357: bundle with resolve.external=false should handle internal refs only", async () => {
-      const schema = {
-        type: "object",
-        definitions: {
-          name: { type: "string" },
-        },
-        properties: {
-          name: { $ref: "#/definitions/name" },
-        },
+    it("Issue #357: bundle with resolve.external=false leaves external and internal pointers usable", async () => {
+      const input = {
+        definitions: { name: { type: "string" } },
+        properties: { name: { $ref: "#/definitions/name" }, other: { $ref: "other.json#/name" } },
       };
-      const parser = new $RefParser<typeof schema>();
-      // With resolve.external=false, only internal refs should be processed
-      const bundled = await parser.bundle(schema, {
-        resolve: { external: false },
+      const { reads, resolve } = inMemory({});
+      const bundle = await $RefParser.bundle(root, structuredClone(input), {
+        resolve: { ...resolve, external: false },
       });
-      // Internal $ref should still be present (bundle keeps them as $ref)
-      expect(bundled.properties.name.$ref).to.equal("#/definitions/name");
-      expect(bundled.definitions.name).to.deep.equal({ type: "string" });
+      expect(reads).toEqual([]);
+      expect(bundle).toEqual(input);
     });
 
-    it("Issue #262: $defs key should not be URL-encoded in bundled $ref paths", async () => {
-      const schema = {
-        type: "object",
-        $defs: {
-          signature: {
-            type: "string",
-          },
+    it("Issue #262: keeps $defs literal in generated pointers to imported definitions", async () => {
+      const { resolve } = inMemory({
+        "https://spec.example/content.json": {
+          $defs: { signature: { type: "string" } },
+          properties: { sig: { $ref: "#/$defs/signature" } },
         },
-        properties: {
-          sig: { $ref: "#/$defs/signature" },
-        },
-      };
-      const parser = new $RefParser<typeof schema>();
-      const bundled = await parser.bundle(schema);
-      expect(bundled.properties.sig.$ref).to.equal("#/$defs/signature");
-      // Should NOT be URL-encoded
-      expect(bundled.properties.sig.$ref).to.not.contain("%24");
+      });
+      const bundled = await $RefParser.bundle(root, { content: { $ref: "content.json" } }, { resolve });
+      expect(bundled).toMatchObject({ content: { properties: { sig: { $ref: "#/content/$defs/signature" } } } });
+      checkReferences(bundled);
     });
 
-    it("Issue #73: bundle should handle additional properties alongside $ref in recursive schemas", async () => {
-      const parser = new $RefParser<{
-        definitions: { linkedList: { properties: { head: { description: string } } } };
-      }>();
-      const schema = path.rel("test/specs/historical-issues/fixtures/linked-list-schema.json");
-      const bundled = await parser.bundle(schema);
-      expect(bundled).to.be.an("object");
-      expect(bundled.definitions.linkedList.properties.head).to.have.property("description", "The head of the list");
-    });
+    it.each([true, false])(
+      "Issue #73: keeps the head description out of recursive nodes (optimize %s)",
+      async (optimizeInternalRefs) => {
+        interface ListNode {
+          description?: string;
+          properties: { data: { type: string }; next: ListNode };
+        }
+        interface List {
+          definitions: { linkedList: { properties: { head: ListNode } } };
+        }
+        const schema = path.rel("test/specs/historical-issues/fixtures/linked-list-schema.json");
+        const bundled = await $RefParser.bundle(schema, { bundle: { optimizeInternalRefs } });
+        checkReferences(bundled);
+        const restored = await reopenBundle<List>(bundled);
+        const { head } = restored.definitions.linkedList.properties;
+        expect(head.description).toBe("The head of the list");
+        expect(head.properties.data.type).toBe("integer");
+        const next = head.properties.next;
+        expect(next).not.toHaveProperty("description");
+        expect(next.properties.next).toBe(next);
+      },
+    );
   });
 
   describe("Dereference", () => {
@@ -565,96 +598,77 @@ describe("Historical GitHub Issues", () => {
       expect(result.properties.children).to.have.property("type", "array");
       expect(parser.$refs.circular).to.equal(true);
       // The items should be a circular reference back to the RecursiveModel
-      expect(result.properties.children.items).to.have.property("type", "object");
-      expect(result.properties.children.items).to.have.property("additionalProperties", false);
+      expect(result.properties.children.items).toBe(result.$defs.RecursiveModel);
+      expect(result.properties.children.items.properties.children.items).toBe(result.$defs.RecursiveModel);
     });
 
-    it("Issue #194: same external reference used multiple times should resolve correctly", async () => {
+    it("Issue #194: multiple references share one external read and one object", async () => {
+      const color = { type: "string", enum: ["red", "green", "blue"] };
+      const { reads, resolve } = inMemory({ "https://spec.example/color.json": color });
       const schema = {
-        description: "some schema",
-        type: "object",
-        definitions: {
-          color: {
-            type: "string",
-            enum: ["red", "green", "blue"],
-          },
-        },
-        properties: {
-          background_color: {
-            $ref: "#/definitions/color",
-          },
-          foreground_color: {
-            $ref: "#/definitions/color",
-          },
-        },
-      } as const;
-      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
-      const result = await parser.dereference(schema);
-      expect(result.properties.background_color).to.deep.equal({
-        type: "string",
-        enum: ["red", "green", "blue"],
-      });
-      expect(result.properties.foreground_color).to.deep.equal({
-        type: "string",
-        enum: ["red", "green", "blue"],
-      });
-      // Should be the same object reference (dedup)
-      expect(result.properties.background_color).to.equal(result.properties.foreground_color);
+        properties: { background: { $ref: "./color.json" }, foreground: { $ref: "./color.json" } },
+      };
+      const result = await $RefParser.dereference<{ properties: Record<"background" | "foreground", typeof color> }>(
+        root,
+        schema,
+        { resolve },
+      );
+      expect(reads).toEqual(["https://spec.example/color.json"]);
+      expect(result.properties.background).toEqual(color);
+      expect(result.properties.foreground).toBe(result.properties.background);
     });
 
-    it("Issue #164: error paths should reflect actual schema location", async () => {
+    it("Issue #164: reports the physical error path even when an alias visits the schema first", async () => {
       const schema = {
-        type: "object",
-        properties: {
-          name: { type: "string" },
-        },
         components: {
-          messages: {
-            testMessage: {
-              payload: {
-                $ref: "#/components/nonexistent/missing",
-              },
-            },
-          },
+          messages: { testMessage: { payload: { $ref: "#/components/schemas/Test" } } },
+          schemas: { Test: { properties: { test: { $ref: "missing.json" } } } },
         },
       };
-      const parser = new $RefParser();
-      await expect(parser.dereference(schema)).rejects.toThrow("nonexistent");
+      await expect(
+        $RefParser.dereference(root, schema, {
+          resolve: { file: false, http: false },
+          continueOnError: true,
+        }),
+      ).rejects.toMatchObject({
+        name: "JSONParserErrorGroup",
+        errors: [
+          {
+            code: "EUNMATCHEDRESOLVER",
+            source: root,
+            path: ["components", "schemas", "Test", "properties", "test"],
+          },
+        ],
+      });
     });
   });
 
   describe("JSON Pointer", () => {
-    it("Issue #81: $refs.get should work with JSON Pointer paths", async () => {
-      const schema = { a: 7, b: "hello" };
-      const $refs = await $RefParser.resolve(schema);
-      // Verify individual properties can be accessed via JSON Pointer
-      const valueA = $refs.get("#/a");
-      expect(valueA).to.equal(7);
-      const valueB = $refs.get("#/b");
-      expect(valueB).to.equal("hello");
+    it("Issue #81: distinguishes the document root from the empty key", async () => {
+      const schema = { a: 7, b: "hello", "": { name: "empty" } };
+      const refs = await $RefParser.resolve(schema);
+      expect(refs.get("#")).toBe(schema);
+      expect(refs.get("#/")).toBe(schema[""]);
+      expect(refs.get("#//name")).toBe("empty");
+      expect(refs.get("#/a")).toBe(7);
+      expect(refs.get("#/b")).toBe("hello");
     });
 
-    it("Issue #296: JSON Pointer with percent-encoded characters should parse", async () => {
+    it("Issue #296: handles a literal percent alongside valid URI and pointer escapes", async () => {
+      const definitions = { "c%d/my value": { type: "string" } };
       const schema = {
-        definitions: {
-          "my/definition": {
-            type: "string",
-          },
-        },
-        type: "object",
-        properties: {
-          test: {
-            $ref: "#/definitions/my~1definition",
-          },
-        },
+        definitions,
+        raw: { $ref: "#/definitions/c%d~1my%20value" },
+        encoded: { $ref: "#/definitions/c%25d~1my%20value" },
       };
-      const parser = new $RefParser<{ properties: { test: (typeof schema.definitions)["my/definition"] } }>();
-      const result = await parser.dereference(schema);
-      expect(result.properties.test).to.deep.equal({ type: "string" });
+      const result = await $RefParser.dereference<{ raw: object; encoded: object }>(schema);
+      expect(result.raw).toBe(definitions["c%d/my value"]);
+      expect(result.encoded).toBe(result.raw);
     });
 
     it("Issue #43: $ref with forward slashes in path segments should work", async () => {
       const schema = {
+        selection: { $ref: "#/paths/~1airport~1HAM/get" },
         paths: {
           "/airport/HAM": {
             get: {
@@ -678,65 +692,60 @@ describe("Historical GitHub Issues", () => {
       } as const;
       const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(schema);
+      expect(result.selection).toBe(result.paths["/airport/HAM"].get);
       expect(result.paths["/airport/HAM"].get.responses[200]).to.deep.equal({
         type: "object",
         properties: { code: { type: "string" } },
       });
     });
 
-    it("Issue #69: regex patterns in property names should not break $ref resolution", async () => {
-      const schema = {
-        definitions: {
-          somethingElse: {
-            type: "string",
-          },
-        },
-        type: "object",
+    it("Issue #69: remaps a shared reference under a regex pattern key", async () => {
+      const { resolve } = inMemory({ "https://spec.example/label.json": { type: "string" } });
+      const input = {
         patternProperties: {
-          "!(somePattern)": {
-            $ref: "#/definitions/somethingElse",
-          },
-        },
-      } as const;
-      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
-      const result = await parser.dereference(schema);
-      expect(result.patternProperties["!(somePattern)"]).to.deep.equal({ type: "string" });
-    });
-
-    it("Issue #333: escaped paths (~0, ~1) should be handled correctly in remapping", async () => {
-      const schema = {
-        paths: {
-          "/foo/bar": {
-            get: {
-              summary: "Get foo bar",
-            },
-          },
-        },
-        type: "object",
-        properties: {
-          ref_to_path: {
-            $ref: "#/paths/~1foo~1bar/get",
-          },
+          "!(somePattern)": { $ref: "label.json" },
+          "a much longer pattern": { $ref: "label.json" },
         },
       };
-      const parser = new $RefParser<{ properties: { ref_to_path: (typeof schema.paths)["/foo/bar"]["get"] } }>();
-      const result = await parser.dereference(schema);
-      expect(result.properties.ref_to_path).to.deep.equal({ summary: "Get foo bar" });
+      const bundle = await $RefParser.bundle(root, input, { resolve });
+      checkReferences(bundle);
+      const result = await reopenBundle<{ patternProperties: Record<string, object> }>(bundle);
+      const patterns = result.patternProperties;
+      expect(patterns["!(somePattern)"]).toEqual({ type: "string" });
+      expect(patterns["a much longer pattern"]).toBe(patterns["!(somePattern)"]);
+    });
+
+    it("Issue #333: remaps external fragments under a path containing both a slash and a tilde", async () => {
+      const { resolve } = inMemory({
+        "https://spec.example/route.json": { get: { summary: "Get foo bar" } },
+      });
+      const schema = {
+        paths: {
+          "/foo/~bar": { $ref: "route.json" },
+          "/copy": { get: { $ref: "route.json#/get" } },
+        },
+      };
+      const bundled = await $RefParser.bundle<typeof schema>(root, schema, { resolve });
+      expect(bundled.paths["/copy"].get.$ref).toBe("#/paths/~1foo~1~0bar/get");
+      checkReferences(bundled);
+      const result = await reopenBundle<{ paths: Record<string, { get: object }> }>(bundled);
+      expect(result.paths["/copy"].get).toEqual({ summary: "Get foo bar" });
+      expect(result.paths["/copy"].get).toBe(result.paths["/foo/~bar"].get);
     });
   });
 
   describe("External References", () => {
-    it("Issue #200: chained external $ref paths should resolve relative to their containing file", async () => {
-      const parser = new $RefParser<{
-        properties: { some_value: typeof definitions.definitions.bstring };
-      }>();
+    it("Issue #200: follows local pointers in a file reached through an extended external reference", async () => {
       const schema = path.rel("test/specs/historical-issues/fixtures/base-200.json");
-      const result = await parser.dereference(schema);
-      expect(result.properties.some_value).to.be.an("object");
-      // Should have resolved through defs.json -> defs2.json chain
-      expect(result.properties.some_value).to.have.property("type", "string");
-      expect(result.properties.some_value).to.have.property("minLength", 1);
-      expect(result.properties.some_value).to.have.property("maxLength", 100);
+      const result = await $RefParser.dereference(schema);
+      expect(result).toMatchObject({
+        properties: {
+          some_value: {
+            description: "From the intermediate file",
+            oneOf: [{ type: "string", minLength: 1, maxLength: 100 }, { type: "number" }],
+          },
+        },
+      });
     });
 
     it("Issue #35: relative $ref pointers to external files should work", async () => {
@@ -753,316 +762,217 @@ describe("Historical GitHub Issues", () => {
   });
 
   describe("$id and URI handling", () => {
-    it("Issue #136: standard JSON Pointer $ref to definitions should work", async () => {
-      // Note: $id with anchor syntax (#address) and $ref: "#address" is not standard
-      // JSON Pointer, so we test using standard JSON Pointer paths instead
+    it("Issue #136: resolves draft-07 fragment identifiers and pointers to the same address", async () => {
+      const address = { $id: "#address", type: "object", properties: { city: { type: "string" } } };
       const schema = {
         $schema: "http://json-schema.org/draft-07/schema#",
-        definitions: {
-          address: {
-            type: "object",
-            properties: {
-              street_address: { type: "string" },
-              city: { type: "string" },
-              state: { type: "string" },
-            },
-            required: ["street_address", "city", "state"],
-          },
-        },
-        type: "object",
+        definitions: { address },
         properties: {
-          billing_address: { $ref: "#/definitions/address" },
-          shipping_address: { $ref: "#/definitions/address" },
+          billing: { $ref: "#address" },
+          shipping: { $ref: "#address" },
+          byPointer: { $ref: "#/definitions/address" },
         },
-      } as const;
-      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
-      const result = await parser.dereference(schema);
-      expect(result.properties.billing_address).to.have.property("type", "object");
-      expect(result.properties.billing_address.properties).to.have.property("city");
-      expect(result.properties.shipping_address).to.have.property("type", "object");
-      // Both should be the same object reference
-      expect(result.properties.billing_address).to.equal(result.properties.shipping_address);
+      };
+      const result = await $RefParser.dereference<{ properties: Record<string, object> }>(schema);
+      expect(result.properties.billing).toBe(address);
+      expect(result.properties.shipping).toBe(address);
+      expect(result.properties.byPointer).toBe(address);
     });
   });
 
   describe("Error Handling", () => {
-    it("Issue #85: resolver errors should not be silently swallowed", async () => {
-      const parser = new $RefParser();
-      const result = parser.dereference({
-        $ref: "nonexistent-file-that-does-not-exist.json",
+    it("Issue #85: delivers a missing file error to both callback and promise callers", async () => {
+      const file = path.rel("test/specs/historical-issues/fixtures/nonexistent.json");
+      const callback = Promise.withResolvers<Error | null>();
+      await $RefParser.dereference(file, (err) => callback.resolve(err));
+      const error = await callback.promise;
+      expect(error).toBeInstanceOf(ResolverError);
+      expect(error).toMatchObject({ code: "ERESOLVER", source: expect.stringMatching(/[/\\]nonexistent\.json$/) });
+      await expect($RefParser.dereference(file)).rejects.toMatchObject({
+        code: "ERESOLVER",
+        source: expect.stringMatching(/[/\\]nonexistent\.json$/),
       });
-      await expect(result).rejects.toBeInstanceOf(Error);
-      await expect(result).rejects.toThrow(/.+/);
     });
 
-    it("Issue #255: MissingPointerError should have descriptive message", async () => {
+    it("Issue #255: preserves trailing spaces in definition keys and missing tokens", async () => {
+      const definitions = { ABC: { type: "number" }, "ABC ": { type: "string" } };
       const schema = {
-        type: "object",
-        properties: {
-          foo: {
-            $ref: "#/definitions/NonExistentDef",
-          },
-        },
-        definitions: {},
+        definitions,
+        raw: { $ref: "#/definitions/ABC " },
+        encoded: { $ref: "#/definitions/ABC%20" },
       };
-      const parser = new $RefParser();
-      await expect(parser.dereference(schema)).rejects.toThrow("NonExistentDef");
+      const result = await $RefParser.dereference<{ raw: object; encoded: object }>(schema);
+      expect(result.raw).toBe(definitions["ABC "]);
+      expect(result.encoded).toBe(result.raw);
+      const error = await helper.rejection(
+        $RefParser.dereference({ definitions: { ABC: {} }, property: { $ref: "#/definitions/ABC " } }),
+        MissingPointerError,
+      );
+      expect(error.targetToken).toBe("ABC ");
+      expect(error.message).toContain('Token "ABC " does not exist');
     });
   });
 
   describe("Bundled and Embedded Schemas", () => {
-    it("Issue #376: bundled schema with $id references should resolve", async () => {
+    it("Issue #376: resolves the absolute identifiers in a Hyperjump-style bundle offline", async () => {
+      const money = "https://spec.example/monetary";
+      const reference = "https://spec.example/reference";
+      const definitions = {
+        Monetary: { $ref: money },
+        Reference: { $ref: reference },
+        [money]: { $id: money, properties: { amount: { type: "number" } } },
+        [reference]: { $id: reference, properties: { id: { type: "string" } } },
+      };
       const schema = {
         $schema: "http://json-schema.org/draft-07/schema#",
-        type: "object",
+        $id: root,
+        definitions,
         properties: {
           monetary: { $ref: "#/definitions/Monetary" },
           reference: { $ref: "#/definitions/Reference" },
         },
-        definitions: {
-          Monetary: {
-            type: "object",
-            properties: {
-              amount: { type: "number" },
-              currency: { type: "string" },
-            },
-          },
-          Reference: {
-            type: "object",
-            properties: {
-              id: { type: "string" },
-            },
-          },
-        },
-      } as const;
-      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
-      const result = await parser.dereference(schema);
-      expect(result.properties.monetary).to.have.property("type", "object");
-      expect(result.properties.monetary.properties.amount).to.have.property("type", "number");
-      expect(result.properties.reference.properties.id).to.have.property("type", "string");
+      };
+      const result = await $RefParser.dereference<typeof schema>(root, schema, {
+        resolve: { file: false, http: false },
+      });
+      expect(result.properties.monetary).toBe(definitions[money]);
+      expect(result.properties.reference).toBe(definitions[reference]);
     });
 
-    it("Issue #178: refs within the same document using different syntax", async () => {
+    it("Issue #178: resolves a relative draft-04 id and a pointer to the same local resource", async () => {
+      const action = { id: "CodeDescription", properties: { code: { type: "string" } } };
       const schema = {
-        definitions: {
-          CodeDescription: {
-            type: "object",
-            properties: {
-              code: { type: "string" },
-              description: { type: "string" },
-            },
-          },
-        },
-        type: "object",
-        properties: {
-          action: { $ref: "#/definitions/CodeDescription" },
-          requestReason: { $ref: "#/definitions/CodeDescription" },
-        },
-      } as const;
-      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
-      const result = await parser.dereference(schema);
-      expect(result.properties.action).to.deep.equal({
-        type: "object",
-        properties: {
-          code: { type: "string" },
-          description: { type: "string" },
-        },
+        $schema: "http://json-schema.org/draft-04/schema#",
+        action,
+        requestReason: { $ref: "CodeDescription" },
+        byPointer: { $ref: "#/action" },
+      };
+      const result = await $RefParser.dereference<typeof schema>(root, schema, {
+        resolve: { file: false, http: false },
       });
-      expect(result.properties.requestReason).to.equal(result.properties.action);
+      expect(result.requestReason).toBe(action);
+      expect(result.byPointer).toBe(action);
     });
   });
 
   describe("OpenAPI patterns", () => {
-    it("Issue #243: URI-encoded path segments in $ref should resolve correctly", async () => {
-      const schema = {
-        channels: {
-          "smartylighting/streetlights/1/0/event": {
-            description: "The topic on which measured values may be produced.",
-            parameters: {
-              streetlightId: {
-                description: "The ID of the streetlight.",
-                schema: { type: "string" },
-              },
-            },
-          },
-        },
-        components: {
-          schemas: {
-            LightMeasured: {
-              type: "object",
-              properties: {
-                lumens: { type: "integer" },
-              },
-            },
-          },
-        },
-        type: "object",
-        properties: {
-          measurement: { $ref: "#/components/schemas/LightMeasured" },
-        },
-      } as const;
-      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
-      const result = await parser.dereference(schema);
-      expect(result.properties.measurement).to.deep.equal({
-        type: "object",
-        properties: {
-          lumens: { type: "integer" },
-        },
-      });
+    it("Issue #243: finds parameters under a slash-delimited AsyncAPI channel", async () => {
+      const channel = "smartylighting/streetlights/1/0/event/{streetlightId}/lighting/measured";
+      const parameters = { streetlightId: { schema: { type: "string" } } };
+      const refs = await $RefParser.resolve({ channels: { [channel]: { parameters } } });
+      expect(refs.get(`#/channels/${channel.replaceAll("/", "~1")}/parameters`)).toBe(parameters);
+      expect(refs.get(`#/channels/${channel}/parameters`)).toBe(parameters);
     });
 
-    it("Issue #48: property $ref alongside top-level $ref should resolve", async () => {
-      const schema = {
-        definitions: {
-          myOtherSchema: {
-            type: "object",
-            properties: {
-              foo: { type: "string" },
-            },
-          },
-        },
-        type: "object",
-        properties: {
-          nested: { $ref: "#/definitions/myOtherSchema" },
-        },
-        anotherProperty: "whatever",
-      } as const;
-      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
-      const result = await parser.dereference(schema);
-      expect(result.properties.nested).to.deep.equal({
-        type: "object",
-        properties: { foo: { type: "string" } },
+    it("Issue #48: resolves both a top-level external $ref and its sibling reference", async () => {
+      const { resolve } = inMemory({
+        "https://spec.example/base.json": { type: "object" },
+        "https://spec.example/extra.json": { nested: { type: "string" } },
       });
-      expect(result.anotherProperty).to.equal("whatever");
+      const result = await $RefParser.dereference(
+        root,
+        { $ref: "base.json", anotherProperty: { $ref: "extra.json#/nested" } },
+        { resolve },
+      );
+      expect(result).toEqual({ type: "object", anotherProperty: { type: "string" } });
     });
 
-    it("Issue #92: references within allOf extended objects should resolve", async () => {
-      const schema = {
-        definitions: {
-          base: {
-            type: "object",
-            properties: {
-              id: { type: "integer" },
-            },
-          },
-          extended: {
-            allOf: [
-              { $ref: "#/definitions/base" },
-              {
-                type: "object",
-                properties: {
-                  name: { type: "string" },
-                },
-              },
-            ],
-          },
+    it("Issue #92: keeps local and external pointers in an extended allOf entry in their own documents", async () => {
+      const { resolve } = inMemory({
+        "https://spec.example/base.json": {
+          definitions: { label: { type: "integer" } },
+          properties: { id: { $ref: "#/definitions/label" } },
         },
-        type: "object",
-        properties: {
-          item: { $ref: "#/definitions/extended" },
-        },
-      } as const;
-      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
-      const result = await parser.dereference(schema);
-      expect(result.properties.item.allOf[0]).to.deep.equal({
-        type: "object",
-        properties: { id: { type: "integer" } },
       });
-      expect(result.properties.item.allOf[1].properties.name).to.deep.equal({ type: "string" });
+      const label = { type: "string" };
+      const schema = {
+        definitions: { label },
+        allOf: [{ $ref: "base.json", additionalProperties: { $ref: "#/definitions/label" } }],
+      };
+      const result = await $RefParser.dereference<typeof schema>(root, schema, { resolve });
+      expect(result.allOf[0].additionalProperties).toBe(label);
+      expect(result.allOf[0]).toMatchObject({ properties: { id: { type: "integer" } } });
     });
 
-    it("Issue #74: bundling with allOf should reference correct definitions", async () => {
+    it("Issue #74: remaps a shared external definition inside allOf to the imported body", async () => {
+      const definition = { type: "number", minimum: 1 };
+      const { resolve } = inMemory({
+        "https://spec.example/base/definitions.json": { definitions: { auto_increment: definition } },
+        "https://spec.example/foo.json": {
+          properties: {
+            foo: { $ref: "base/definitions.json#/definitions/auto_increment" },
+            bar: { $ref: "base/definitions.json#/definitions/auto_increment" },
+          },
+        },
+      });
       const schema = {
         $schema: "http://json-schema.org/draft-06/schema#",
-        definitions: {
-          auto_increment: {
-            type: "number",
-            minimum: 1,
-          },
-          base: {
-            type: "object",
-            properties: {
-              id: { $ref: "#/definitions/auto_increment" },
-            },
-          },
-        },
-        type: "object",
-        properties: {
-          foo: {
-            allOf: [
-              { $ref: "#/definitions/base" },
-              {
-                properties: {
-                  name: { type: "string" },
-                },
-              },
-            ],
-          },
-        },
+        allOf: [{ properties: { body: { $ref: "foo.json" } } }],
       };
-      const parser = new $RefParser<typeof schema>();
-      const bundled = await parser.bundle(schema);
-      // After bundling, the $ref inside allOf should still be valid
-      expect(bundled.properties.foo.allOf[0].$ref).to.equal("#/definitions/base");
+      const bundle = await $RefParser.bundle(root, schema, { resolve });
+      checkReferences(bundle);
+      interface Result {
+        allOf: [{ properties: { body: { properties: { foo: object; bar: object } } } }];
+      }
+      const result = await reopenBundle<Result>(bundle);
+      const { foo, bar } = result.allOf[0].properties.body.properties;
+      expect(foo).toEqual(definition);
+      expect(bar).toBe(foo);
     });
   });
 
   describe("Custom Resolvers", () => {
-    it("Issue #49: custom resolver should preserve URL casing", async () => {
-      const schema = {
-        type: "object",
-        properties: {
-          data: { $ref: "custom://Path/Is/Case/Sensitive" },
-        },
-      };
+    it("Issue #49: custom resolver preserves URL casing", async () => {
+      const ref = "custom://Path/Is/Case/Sensitive";
       const receivedUrls: string[] = [];
-      const parser = new $RefParser();
-      await parser.dereference(schema, {
-        resolve: {
-          custom: {
-            canRead: /^custom:\/\//,
-            read(file: FileInfo) {
-              receivedUrls.push(file.url);
-              return { type: "string" };
-            },
-          },
-        },
-      });
-      // Verify casing was preserved
-      expect(receivedUrls.length).to.be.greaterThan(0);
-      const url = receivedUrls.find((u) => u.startsWith("custom://"));
-      expect(url).to.contain("Path/Is/Case/Sensitive");
-    });
-
-    it("Issue #63: resolvers should get full file URL for json-pointer refs", async () => {
-      const receivedUrls: string[] = [];
-      const schema = {
-        type: "object",
-        properties: {
-          inner: { $ref: "custom://mydomain.com/schema#/inner" },
-        },
-      };
-      const parser = new $RefParser();
-      try {
-        await parser.dereference(schema, {
+      const result = await $RefParser.dereference(
+        { data: { $ref: ref } },
+        {
           resolve: {
             custom: {
               canRead: /^custom:\/\//,
               read(file: FileInfo) {
                 receivedUrls.push(file.url);
-                return {
-                  inner: { type: "string" },
-                };
+                return { type: "string" };
               },
             },
           },
-        });
-      } catch {
-        // May fail due to custom protocol, but we care about the URL passed
-      }
-      expect(receivedUrls.length).to.be.greaterThan(0);
-      // The URL should be the file part, without the hash/pointer
-      expect(receivedUrls[0]).to.equal("custom://mydomain.com/schema");
+        },
+      );
+      expect(receivedUrls).toEqual([ref]);
+      expect(result).toEqual({ data: { type: "string" } });
+    });
+
+    it("Issue #63: passes the file URL and fragment separately to custom resolvers and parsers", async () => {
+      const url = "custom://mydomain.com/schema";
+      const received: FileInfo[] = [];
+      const result = await $RefParser.dereference(
+        { inner: { $ref: url + "#/inner" } },
+        {
+          resolve: {
+            custom: {
+              canRead: /^custom:/,
+              read(file: FileInfo) {
+                received.push({ ...file });
+                return "custom data";
+              },
+            },
+          },
+          parse: {
+            custom: {
+              order: 1,
+              canParse: /^custom:/,
+              parse(file: FileInfo) {
+                received.push({ ...file });
+                return { inner: { type: "string" } };
+              },
+            },
+          },
+        },
+      );
+      const metadata = { url, reference: url, hash: "#/inner" };
+      expect(received).toMatchObject([metadata, { ...metadata, data: "custom data" }]);
+      expect(result).toEqual({ inner: { type: "string" } });
     });
   });
 
@@ -1089,155 +999,142 @@ describe("Historical GitHub Issues", () => {
       expect(result.properties.value).to.deep.equal({ type: "string" });
     });
 
-    it("Issue #389: trailing slash before fragment in $ref should be handled", async () => {
-      // When $ref has a trailing slash before #, it should still work or give a clear error
-      const schema = {
-        type: "object",
-        definitions: {
-          ErrorResponse: {
-            type: "object",
-            properties: {
-              message: { type: "string" },
-            },
-          },
-        },
-        properties: {
-          error: { $ref: "#/definitions/ErrorResponse" },
-        },
-      } as const;
-      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
-      const result = await parser.dereference(schema);
-      expect(result.properties.error).to.deep.equal({
-        type: "object",
-        properties: { message: { type: "string" } },
+    it("Issue #389: resolves a fragment after a trailing slash in a custom URL", async () => {
+      const resolve = resolverFor({
+        "mem://example/common.yaml/": { components: { schemas: { ErrorResponse: { type: "object" } } } },
       });
+      const error = { $ref: "./common.yaml/#/components/schemas/ErrorResponse" };
+      const result = await $RefParser.dereference("mem://example/api.yaml", { error }, { resolve });
+      expect(result).toEqual({ error: { type: "object" } });
     });
 
-    it("Issue #138: YAML merge keys should not interfere with $ref resolution", async () => {
-      // This tests that schemas using regular $ref alongside other YAML constructs work
-      const schema = {
-        components: {
-          schemas: {
-            SomeError: {
-              type: "object",
-              properties: {
-                message: { type: "string" },
-              },
-            },
-          },
-          responses: {
-            SomeErrorResponse: {
-              description: "Some error",
-              content: {
-                "application/json": {
-                  schema: { $ref: "#/components/schemas/SomeError" },
-                },
-              },
-            },
-          },
-        },
-      } as const;
-      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
-      const result = await parser.dereference(schema);
-      expect(result.components.responses.SomeErrorResponse.content["application/json"].schema).to.deep.equal({
-        type: "object",
-        properties: { message: { type: "string" } },
+    it.skipIf(typeof window !== "undefined")(
+      "Issue #389: opens a YAML file with a slash before the fragment",
+      async () => {
+        const file = path.rel("test/specs/historical-issues/fixtures/api.yaml");
+        const data = { properties: { name: { $ref: "./binary-tag.yaml/#/Person/properties/name" } } };
+        const result = await $RefParser.dereference(file, data, {});
+        expect(result).toEqual({ properties: { name: { type: "string" } } });
+      },
+    );
+
+    it.each(["!!merge <<", "<<"])("Issue #138: keeps local and imported responses separate after %s", async (merge) => {
+      const resolve = resolverFor({
+        "mem://example/api.yml": `
+components:
+  schemas:
+    ${merge}: { $ref: 'common.yml#/components/schemas' }
+    Here: { type: string }
+  responses:
+    ${merge}: { $ref: 'common.yml#/components/responses' }
+    Local: { schema: { $ref: '#/components/schemas/Here' } }
+paths:
+  /example:
+    get:
+      responses:
+        '200': { $ref: '#/components/responses/Local' }
+        '400': { $ref: '#/components/responses/Remote' }
+`,
+        "mem://example/common.yml": `
+components:
+  schemas:
+    There: { type: integer }
+  responses:
+    Remote: { schema: { $ref: '#/components/schemas/There' } }
+`,
       });
+      interface Result {
+        components: { schemas: Record<string, object>; responses: Record<string, { schema: object }> };
+        paths: { "/example": { get: { responses: Record<string, object> } } };
+      }
+      // The core schema treats plain << as a key. Enable implicit YAML merges
+      // for the original issue's spelling. The built-in parser handles !!merge.
+      const parse =
+        merge === "<<"
+          ? {
+              yaml: { parse: (file: FileInfo) => load(String(file.data), { schema: CORE_SCHEMA.withTags(mergeTag) }) },
+            }
+          : {};
+      const { components, paths } = await $RefParser.dereference<Result>("mem://example/api.yml", { resolve, parse });
+      expect(components.schemas).toEqual({ Here: { type: "string" }, There: { type: "integer" } });
+      expect(components.responses.Local.schema).toBe(components.schemas.Here);
+      expect(components.responses.Remote.schema).toBe(components.schemas.There);
+      expect(paths["/example"].get.responses["200"]).toBe(components.responses.Local);
+      expect(paths["/example"].get.responses["400"]).toBe(components.responses.Remote);
     });
 
-    it("Issue #336: prototype pollution should be prevented", async () => {
-      // Ensure __proto__, constructor, prototype keys in schemas don't cause pollution
-      const schema = {
-        type: "object",
-        definitions: {
-          safe: {
-            type: "string",
-          },
-        },
-        properties: {
-          normal: { $ref: "#/definitions/safe" },
-        },
-      } as const;
-      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
-      const result = await parser.dereference(schema);
-      expect(result.properties.normal).to.deep.equal({ type: "string" });
-      // Verify no prototype pollution occurred
-      expect({}).not.to.have.property("polluted");
-    });
-
-    it("Issue #21: multiple refs to same external path should all resolve", async () => {
-      const schema = {
-        definitions: {
-          shared: {
-            type: "object",
-            properties: {
-              name: { type: "string" },
-            },
-          },
-        },
-        type: "object",
-        properties: {
-          first: { $ref: "#/definitions/shared" },
-          second: { $ref: "#/definitions/shared" },
-          third: { $ref: "#/definitions/shared" },
-        },
-      } as const;
-      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
-      const result = await parser.dereference(schema);
-      const expected = {
-        type: "object",
-        properties: { name: { type: "string" } },
+    it("Issue #336: treats names shared with Object as ordinary own data properties", async () => {
+      const definitions = {
+        ["__proto__"]: { type: "string" },
+        constructor: { type: "number" },
+        prototype: { type: "array" },
       };
-      expect(result.properties.first).to.deep.equal(expected);
-      expect(result.properties.second).to.deep.equal(expected);
-      expect(result.properties.third).to.deep.equal(expected);
-      // All should be the same reference
-      expect(result.properties.first).to.equal(result.properties.second);
-      expect(result.properties.second).to.equal(result.properties.third);
-    });
-
-    it("Issue #67: bundle remapping should produce valid internal refs", async () => {
       const schema = {
-        type: "object",
-        definitions: {
-          Action: {
-            type: "object",
-            properties: {
-              binding: { type: "string" },
-              target: { $ref: "#/definitions/Target" },
-            },
-          },
-          Target: {
-            type: "object",
-            properties: {
-              name: { type: "string" },
-            },
-          },
-        },
+        definitions,
         properties: {
-          views: {
-            type: "array",
-            items: {
-              type: "object",
-              properties: {
-                action: { $ref: "#/definitions/Action" },
-              },
-            },
-          },
+          ["__proto__"]: { $ref: "#/definitions/__proto__" },
+          constructor: { $ref: "#/definitions/constructor" },
+          prototype: { $ref: "#/definitions/prototype" },
         },
       };
-      const parser = new $RefParser<typeof schema>();
-      const bundled = await parser.bundle(schema);
-      // Internal refs should remain valid
-      expect(bundled.definitions.Action.properties.target.$ref).to.equal("#/definitions/Target");
+      const result = await $RefParser.dereference<typeof schema>(schema);
+      expect(Object.getPrototypeOf(result.properties)).toBe(Object.prototype);
+      expect(Object.hasOwn(result.properties, "__proto__")).toBe(true);
+      expect(result.properties).toEqual(definitions);
     });
 
-    it("Issue #394: YAML with standard tags should not throw errors", async () => {
-      const parser = new $RefParser<{ Person: { type: string } }>();
+    it("Issue #21: follows repeated external references across three files with a single read per file", async () => {
+      const { reads, resolve } = inMemory({
+        "https://spec.example/b.json": { child: { $ref: "./c.json" } },
+        "https://spec.example/c.json": { type: "string" },
+      });
+      const schema = { first: { $ref: "b.json" }, second: { $ref: "./b.json#/child" }, third: { $ref: "c.json" } };
+      const result = await $RefParser.dereference<{ first: { child: object }; second: object; third: object }>(
+        root,
+        schema,
+        { resolve },
+      );
+      expect(reads.sort()).toEqual(["https://spec.example/b.json", "https://spec.example/c.json"]);
+      expect(result.first.child).toEqual({ type: "string" });
+      expect(result.first.child).toBe(result.second);
+      expect(result.third).toBe(result.second);
+    });
+
+    it("Issue #67: remaps descendants of a shared external action nested under oneOf and allOf", async () => {
+      const metaData = { type: "string" };
+      const { resolve } = inMemory({
+        "https://spec.example/action.json": { oneOf: [{ type: "null" }, { properties: { metaData } }] },
+      });
+      const properties = {
+        prevAction: { $ref: "action.json" },
+        affirmativeAction: { $ref: "action.json" },
+        data: { $ref: "action.json#/oneOf/1/properties/metaData" },
+      };
+      const schema = { oneOf: [{ allOf: [{ properties }] }] };
+      const bundle = await $RefParser.bundle(root, schema, { resolve });
+      checkReferences(bundle);
+      interface Action {
+        oneOf: [object, { properties: { metaData: object } }];
+      }
+      interface Actions {
+        prevAction: Action;
+        affirmativeAction: Action;
+        data: object;
+      }
+      const result = await reopenBundle<{ oneOf: [{ allOf: [{ properties: Actions }] }] }>(bundle);
+      const actions = result.oneOf[0].allOf[0].properties;
+      expect(actions.prevAction).toBe(actions.affirmativeAction);
+      expect(actions.data).toEqual(metaData);
+      expect(actions.data).toBe(actions.prevAction.oneOf[1].properties.metaData);
+    });
+
+    it("Issue #394: decodes a YAML !!binary tag into the expected bytes", async () => {
       const schema = path.rel("test/specs/historical-issues/fixtures/binary-tag.yaml");
-      const result = await parser.parse(schema);
-      expect(result).to.be.an("object");
-      expect(result.Person).to.have.property("type", "object");
+      interface Result {
+        Person: { properties: { data: { default: Uint8Array } } };
+      }
+      const result = await $RefParser.parse<Result>(schema);
+      expect(result.Person.properties.data.default).toStrictEqual(new Uint8Array([72, 101, 108, 108, 111]));
     });
 
     it("Issue #258: dereference should not mutate input when mutateInputSchema is false", async () => {
@@ -1253,11 +1150,14 @@ describe("Historical GitHub Issues", () => {
         },
       };
       const originalClone = structuredClone(original);
-      const parser = new $RefParser();
-      await parser.dereference(original, {
-        mutateInputSchema: false,
-      });
-      // Original should not be mutated
+      interface Result {
+        definitions: { name: object };
+        properties: { name: object };
+      }
+      const result = await $RefParser.dereference<Result>(original, { mutateInputSchema: false });
+      expect(result.properties.name).toEqual({ type: "string" });
+      expect(result.properties.name).toBe(result.definitions.name);
+      expect(result.properties.name).not.toBe(original.definitions.name);
       expect(original).to.deep.equal(originalClone);
     });
   });

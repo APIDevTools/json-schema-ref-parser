@@ -188,7 +188,7 @@ describe("bundle regressions", () => {
     });
   });
 
-  it.runIf(!process.env.BROWSER)(
+  it.skipIf(typeof window !== "undefined")(
     'uses the cwd consistently while bundling with externalReferenceResolution: "root"',
     async () => {
       vi.spyOn(process, "cwd").mockReturnValue(path.abs("test/specs/relative-path"));

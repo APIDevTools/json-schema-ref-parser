@@ -32,7 +32,7 @@ async function resolveExternal<S extends object = JSONSchema, O extends ParserOp
     await resolveExternalWithMatcher(parser, options, options.resolveExcludedPathMatcher, unmatched);
   } else {
     const root = parser.$refs._getRoot();
-    await crawl(parser.schema, root.path, root.dynamicIdScope, parser.$refs, options, unmatched);
+    await crawl(root, options, unmatched);
   }
 
   for (const [path, sourcePath] of unmatched) {
@@ -51,16 +51,14 @@ async function resolveExternal<S extends object = JSONSchema, O extends ParserOp
 
 /** Start all external loads in one document and wait for their descendants. */
 async function crawl<S extends object, O extends ParserOptions<S>>(
-  value: unknown,
-  path: string,
-  dynamicIdScope: boolean,
-  $refs: $Refs<S, O>,
+  ref: $Ref<S, O>,
   options: O,
   unmatched: Map<string, string>,
 ): Promise<void> {
+  const { $refs, dynamicIdScope } = ref;
   const loads: Promise<void>[] = [];
   try {
-    walkSchema(value, path, dynamicIdScope, $refs, (node, sourcePath, scopeBase) => {
+    walkSchema(ref, (node, sourcePath, scopeBase) => {
       if (!$Ref.isExternal$Ref(node)) {
         return;
       }
@@ -103,7 +101,7 @@ async function loadDocument<S extends object, O extends ParserOptions<S>>(
   const value = await parse(target, $refs, options);
   const ref = value !== undefined && $refs._get$Ref(target.url);
   if (ref) {
-    await crawl(value, ref.path, ref.dynamicIdScope, $refs, options, target.unmatched);
+    await crawl(ref, options, target.unmatched);
   }
 }
 

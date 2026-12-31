@@ -3,7 +3,7 @@ import { assertDepth, assertPathsFit, Budget, countData, OperationLimits, Resolu
 import { isScalar, schemaObject } from "./util/object.js";
 import Pointer from "./pointer.js";
 import * as url from "./util/url.js";
-import { getSchemaBasePath } from "./util/schema-resources.js";
+import { getDocumentBase } from "./util/schema-resources.js";
 import type $Refs from "./refs.js";
 import {
   defaultDereferenceExcludedPathMatcher,
@@ -68,7 +68,7 @@ function dereference<S extends object = JSONSchema, O extends ParserOptions<S> =
   limits = new OperationLimits(options),
 ) {
   const root = parser.$refs._getRoot();
-  const rootScopeBase = root.dynamicIdScope ? getSchemaBasePath(root.path, parser.schema) : root.path;
+  const rootScopeBase = getDocumentBase(root);
   const derefOptions = options.dereference ?? {};
   // A clone's exclusions depend on its location. Keep the original graph intact
   // for pointer lookups until every occurrence has been evaluated.
@@ -159,7 +159,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
   parents.add(obj);
   const state = (prior & Visit.Counted) | Visit.Processed;
   let result: Dereferenced;
-  if ($Ref.isAllowed$Ref(obj, options)) {
+  if ($Ref.isAllowed$Ref(obj, options, $refs, currentLocation)) {
     processedObjects.set(obj, state);
     result = dereference$Ref(obj, currentLocation, pathFromRoot, parents, traversal, $refs, options, depth);
   } else {
@@ -189,7 +189,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
       }
 
       const child = locateChild($refs, currentLocation, key, value, resolution.lookup);
-      if ($Ref.isAllowed$Ref(value, options)) {
+      if ($Ref.isAllowed$Ref(value, options, $refs, child)) {
         // Cached targets can still occur below the configured depth.
         assertDepth(depth + 1, maxDepth, childPath);
         const resolved = dereference$Ref(value, child, childPath, parents, traversal, $refs, options, depth);

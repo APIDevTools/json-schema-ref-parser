@@ -1,16 +1,22 @@
 import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
+import { checkReferences } from "../../utils/bundle.js";
 
 describe("Circular $ref chains", () => {
   for (const length of [3, 4]) {
     it(`detects a cycle of length ${length} without overflowing`, async () => {
       const input = createCircularSchema(length);
-      const parser = new $RefParser();
-
-      const result = await parser.dereference(input);
-
-      expect(result).to.be.an("object");
-      expect(parser.$refs.circular).to.equal(true);
+      const parser = new $RefParser<typeof input>();
+      const paths: string[] = [];
+      const result = await parser.dereference(input, {
+        dereference: { onCircular: (path) => paths.push(path.slice(path.indexOf("#"))) },
+      });
+      expect(parser.$refs.circular).toBe(true);
+      const nodes = Array.from({ length }, (_, i) => `#/components/schemas/node${i}`);
+      expect(paths.sort()).toEqual([...nodes, "#/entry"]);
+      expect(nodes).toContain(result.entry.$ref);
+      expect(Object.keys(result.components.schemas)).toHaveLength(length);
+      checkReferences(result);
     });
   }
 
@@ -27,9 +33,10 @@ describe("Circular $ref chains", () => {
   it("bundles a multi-reference cycle without overflowing", async () => {
     const parser = new $RefParser();
 
-    const result = await parser.bundle(createCircularSchema(3));
-
-    expect(result).to.be.an("object");
+    const input = createCircularSchema(3);
+    const result = await parser.bundle(structuredClone(input));
+    checkReferences(result);
+    expect(result).toEqual(input);
   });
 });
 

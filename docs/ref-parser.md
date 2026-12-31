@@ -57,6 +57,39 @@ const bundled = await $RefParser.bundle("my-schema.yaml");
 console.log(JSON.stringify(bundled));
 ```
 
+#### Reopen a recursive bundle offline
+
+This example uses an in-memory resolver for a linked list. The description belongs to the head alone.
+After serialization, the rest of the list still points to a single recursive node.
+
+```javascript
+import $RefParser from "@apidevtools/json-schema-ref-parser";
+
+const bundle = await $RefParser.bundle(
+  { head: { $ref: "mem://schemas/node.json", description: "First node" } },
+  {
+    resolve: {
+      memory: {
+        canRead: /^mem:/,
+        read: { properties: { next: { $ref: "#" } } },
+      },
+    },
+  },
+);
+
+const { head } = await $RefParser.dereference(
+  "https://offline.example/bundle.json",
+  JSON.parse(JSON.stringify(bundle)),
+  {
+    resolve: { file: false, http: false },
+  },
+);
+const next = head.properties.next;
+console.log(head.description); // First node
+console.log(next.description); // undefined
+console.log(next.properties.next === next); // true
+```
+
 ### `parse(schema, [options], [callback])`
 
 Read one schema without following its references. Relative paths start at `process.cwd()` in Node.js or the

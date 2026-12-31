@@ -25,7 +25,7 @@ describe("Circular $ref in oneOf (issue #403)", () => {
 
     // With circular: "ignore", the $ref should remain unresolved
     const nestedItem = schema.items.oneOf[1];
-    expect(nestedItem.properties.entries).toHaveProperty("$ref");
+    expect(nestedItem.properties.entries).toEqual({ $ref: "#" });
   });
 
   it("should detect circular with onCircular callback", async () => {
@@ -38,6 +38,6 @@ describe("Circular $ref in oneOf (issue #403)", () => {
     });
 
     expect(parser.$refs.circular).toBe(true);
-    expect(circularPaths.length).toBeGreaterThan(0);
+    expect(circularPaths).toEqual([expect.stringMatching(/#\/items\/oneOf\/1\/properties\/entries$/)]);
   });
 });

@@ -1,7 +1,7 @@
-import { assert, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import { resolverFor } from "../../utils/helper.js";
-import { isObject } from "../../../lib/util/reference-location.js";
+import { checkReferences, reopenBundle } from "../../utils/bundle.js";
 
 const rootUrl = "mem://schemas/root.json";
 const treeUrl = "mem://schemas/tree.json";
@@ -23,28 +23,8 @@ interface NestedChildArray {
 }
 
 function restoreBundle<Schema extends object>(schema: unknown) {
-  const restored: unknown = JSON.parse(JSON.stringify(schema));
-  const visit = (value: unknown) => {
-    if (!isObject(value)) {
-      return;
-    }
-    if (typeof value.$ref === "string") {
-      expect(value.$ref).toMatch(/^#(?:\/|$)/);
-      let target = restored;
-      const tokens = decodeURIComponent(value.$ref.slice(1))
-        .split("/")
-        .slice(1)
-        .map((token) => token.replace(/~1/g, "/").replace(/~0/g, "~"));
-      for (const token of tokens) {
-        // A JSON Pointer must traverse literal properties, without following refs.
-        assert(isObject(target) && Object.hasOwn(target, token));
-        target = target[token];
-      }
-    }
-    Object.values(value).forEach(visit);
-  };
-  visit(restored);
-  return $RefParser.dereference<Schema>("mem://relocated/bundle.json", restored, { resolve: resolverFor({}) });
+  checkReferences(schema);
+  return reopenBundle<Schema>(schema);
 }
 
 describe("bundling extended recursive external sub-paths (issue #435)", () => {

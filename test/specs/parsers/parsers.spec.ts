@@ -163,6 +163,7 @@ describe("References to non-JSON files", () => {
   });
 
   it("should continue parsing if a custom parser fails", async () => {
+    const attempts: string[] = [];
     const schema = await $RefParser.dereference<FileSchema>(baseUrl, {
       parse: {
         // A custom parser that always fails,
@@ -170,12 +171,15 @@ describe("References to non-JSON files", () => {
         badParser: {
           order: 1,
           canParse: /\.(md|html|css|png)$/i,
-          parse(_file, callback) {
-            callback(new Error("BOMB!!!"));
+          parse(file, callback) {
+            attempts.push(file.extension);
+            callback(new Error("Try the next parser"));
           },
         },
       },
     });
+    // Unknown extensions try every parser, including this one.
+    expect(attempts).to.have.same.members([".md", ".html", ".css", ".png", ".foo", ""]);
     expect(schema).to.deep.equal(dereferencedSchema.defaultParsers);
   });
 
@@ -183,8 +187,6 @@ describe("References to non-JSON files", () => {
     const err = await helper.rejection(
       $RefParser.dereference(baseUrl, {
         parse: {
-          // A custom parser that always fails,
-          // so the built-in parsers will be used as a fallback
           yaml: {
             order: 1,
             parse() {
@@ -196,7 +198,7 @@ describe("References to non-JSON files", () => {
       ParserError,
     );
     expect(err.message).to.contain("Error parsing");
-    expect(err.message).to.contain("arsers/parsers.yaml: Woops");
+    expect(err.message).to.contain("parsers/parsers.yaml: Woops");
   });
 
   it.each([new Error("Custom parser failed"), "Custom parser failed"])(

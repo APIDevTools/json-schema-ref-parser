@@ -7,7 +7,7 @@ describe("Empty schema", () => {
   it("should parse successfully", async () => {
     const parser = new $RefParser();
     const schema = await parser.parse(path.rel("test/specs/empty/empty.json"));
-    expect(schema).to.be.an("object");
+    expect(schema).toStrictEqual({});
     expect(parser.schema).to.equal(schema);
     expect(parser.$refs.paths()).to.deep.equal([path.abs("test/specs/empty/empty.json")]);
   });
@@ -20,7 +20,7 @@ describe("Empty schema", () => {
   it("should dereference successfully", async () => {
     const parser = new $RefParser();
     const schema = await parser.dereference(path.rel("test/specs/empty/empty.json"));
-    expect(schema).to.be.an("object");
+    expect(schema).toStrictEqual({});
     expect(parser.schema).to.equal(schema);
     expect(parser.$refs.paths()).to.deep.equal([path.abs("test/specs/empty/empty.json")]);
     expect(parser.$refs.circular).to.equal(false);
@@ -29,7 +29,7 @@ describe("Empty schema", () => {
   it("should bundle successfully", async () => {
     const parser = new $RefParser();
     const schema = await parser.bundle(path.rel("test/specs/empty/empty.json"));
-    expect(schema).to.be.an("object");
+    expect(schema).toStrictEqual({});
     expect(parser.schema).to.equal(schema);
     expect(parser.$refs.paths()).to.deep.equal([path.abs("test/specs/empty/empty.json")]);
   });

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import $RefParser from "../../../lib/index.js";
+import { checkReferences } from "../../utils/bundle.js";
 import type { DereferencedFixture } from "../../utils/dereferenced-fixture.js";
 
 describe("Complex schema composition patterns", () => {
@@ -69,6 +70,7 @@ describe("Complex schema composition patterns", () => {
 
       // FullEntity's allOf should reference Named and Timestamped
       const fullEntity = result.definitions.FullEntity;
+      expect(result.properties.entity).toBe(fullEntity);
       expect(fullEntity.allOf[0]).to.equal(named);
       expect(fullEntity.allOf[1]).to.equal(timestamped);
 
@@ -277,8 +279,8 @@ describe("Complex schema composition patterns", () => {
       const parser = new $RefParser<typeof schema>();
       const result = await parser.bundle(structuredClone(schema));
 
-      // All definitions should be preserved
-      expect(Object.keys(result.definitions)).to.have.lengthOf(12);
+      checkReferences(result);
+      expect(result).toEqual(schema);
     });
   });
 
@@ -488,19 +490,15 @@ describe("Complex schema composition patterns", () => {
       definitions,
     } as const;
 
-    it("should dereference a schema with many definitions efficiently", async () => {
+    it("maps every setting to its own definition", async () => {
       const parser = new $RefParser<DereferencedFixture<typeof schema>>();
       const result = await parser.dereference(structuredClone(schema));
 
-      // Verify a sampling of properties were dereferenced correctly
-      expect(result.properties.setting0).to.equal(result.definitions.Setting0);
-      expect(result.properties.setting25).to.equal(result.definitions.Setting25);
-      expect(result.properties.setting49).to.equal(result.definitions.Setting49);
-
-      // Verify type mapping
-      expect(result.definitions.Setting0.type).to.equal("string");
-      expect(result.definitions.Setting1.type).to.equal("number");
-      expect(result.definitions.Setting2.type).to.equal("boolean");
+      expect(result.definitions).toEqual(definitions);
+      expect(Object.keys(result.properties)).toHaveLength(50);
+      for (let i = 0; i < 50; i++) {
+        expect(result.properties[`setting${i}`]).toBe(result.definitions[`Setting${i}`]);
+      }
 
       expect(parser.$refs.circular).to.equal(false);
     });

@@ -3,7 +3,7 @@ import $RefParser from "../../../lib/index.js";
 import type { DereferencedFixture } from "../../utils/dereferenced-fixture.js";
 
 describe("Edge cases and option behaviors", () => {
-  describe("mutateInputSchema: false", () => {
+  describe("mutateInputSchema", () => {
     it("should not mutate the original schema object", async () => {
       const original = {
         type: "object",
@@ -21,13 +21,11 @@ describe("Edge cases and option behaviors", () => {
       // Deep clone to compare later
       const originalCopy = structuredClone(original);
 
-      const parser = new $RefParser();
-      await parser.dereference(original, { mutateInputSchema: false });
-
-      // The original schema should not have been modified
-      expect(original).to.deep.equal(originalCopy);
-      // The $ref should still be intact in the original
-      expect(original.properties.name).to.have.property("$ref");
+      const result = await $RefParser.dereference<typeof original>(original, { mutateInputSchema: false });
+      expect(original).toEqual(originalCopy);
+      expect(result.properties.name).toBe(result.definitions.Name);
+      expect(result.definitions.Name).toEqual(original.definitions.Name);
+      expect(result.definitions.Name).not.toBe(original.definitions.Name);
     });
 
     it("should mutate the original schema when mutateInputSchema is true (default)", async () => {
@@ -49,6 +47,8 @@ describe("Edge cases and option behaviors", () => {
 
       // With default (mutateInputSchema: true), the original and result should be the same object
       expect(result).to.equal(original);
+      expect(original.properties.name).toBe(original.definitions.Name);
+      expect(original.properties.name).toEqual({ type: "string", minLength: 1 });
     });
   });
 
@@ -58,6 +58,7 @@ describe("Edge cases and option behaviors", () => {
         type: "object",
         properties: {
           internal: { $ref: "#/definitions/InternalDef" },
+          external: { $ref: "unavailable.json#/type" },
         },
         definitions: {
           InternalDef: {
@@ -71,8 +72,9 @@ describe("Edge cases and option behaviors", () => {
         resolve: { external: false },
       });
 
-      // Internal refs should still be resolved
-      expect(result.properties.internal).to.equal(result.definitions.InternalDef);
+      expect(result.properties.internal).toBe(result.definitions.InternalDef);
+      expect(result.properties.external).toEqual(schema.properties.external);
+      expect(parser.$refs.paths()).toHaveLength(1);
     });
   });
 
@@ -104,12 +106,18 @@ describe("Edge cases and option behaviors", () => {
       const result1 = await parser.dereference(structuredClone(schema1));
       expect(result1.properties.name).to.deep.equal({ type: "string" });
 
+      const firstRefs = parser.$refs;
+      expect(firstRefs.exists("#/definitions/Name")).toBe(true);
       // Second dereference with the same parser instance
       const result2 = await parser.dereference(structuredClone(schema2));
       expect(result2.properties.count).to.deep.equal({ type: "integer" });
 
       // The second result should not be contaminated by the first
       expect(result2).not.to.have.nested.property("definitions.Name");
+      expect(parser.schema).toBe(result2);
+      expect(parser.$refs).not.toBe(firstRefs);
+      expect(parser.$refs.exists("#/definitions/Name")).toBe(false);
+      expect(firstRefs.get("#/definitions/Name")).toBe(result1.properties.name);
     });
   });
 
@@ -144,7 +152,7 @@ describe("Edge cases and option behaviors", () => {
       expect(address.properties.street).to.deep.equal({ type: "string" });
     });
 
-    it("should handle preservedProperties when $ref resolves to a non-object", async () => {
+    it("preserves a description on a reference to a string schema", async () => {
       const schema = {
         type: "object",
         properties: {
@@ -167,10 +175,29 @@ describe("Edge cases and option behaviors", () => {
       });
 
       const name = result.properties.name;
-      // Even though the $ref target is an object with type: "string", it's still an object
-      // so preservedProperties should work
-      expect(name.type).to.equal("string");
-      expect(name.description).to.equal("User name");
+      expect(name).toEqual({ type: "string", minLength: 1, description: "User name" });
+      expect(result.definitions.StringType).not.toHaveProperty("description");
+    });
+
+    it.each([false, 0, "string", null])(
+      "retains a scalar target %j without assigning siblings to it",
+      async (target) => {
+        const schema = { target, value: { $ref: "#/target", description: "Annotation" } };
+        const result = await $RefParser.dereference(schema, { dereference: { preservedProperties: ["description"] } });
+        expect(result).toStrictEqual({ target, value: target });
+      },
+    );
+
+    it("preserves an entire selected object instead of merging keys into it", async () => {
+      const local = { tag: "local" };
+      const target = { metadata: { tag: "base", extra: true }, type: "string" };
+      const schema = { target, value: { $ref: "#/target", metadata: local } };
+      const result = await $RefParser.dereference<typeof schema>(schema, {
+        dereference: { preservedProperties: ["metadata"] },
+      });
+      expect(result.value).toEqual({ metadata: { tag: "local" }, type: "string" });
+      expect(result.value.metadata).toBe(local);
+      expect(result.target.metadata).toEqual({ tag: "base", extra: true });
     });
   });
 
@@ -340,17 +367,22 @@ describe("Edge cases and option behaviors", () => {
 
       const dereferencedPaths: string[] = [];
       const parser = new $RefParser();
-      await parser.dereference(structuredClone(schema), {
+      await parser.dereference(schema, {
         dereference: {
-          onDereference: (path: string) => {
-            dereferencedPaths.push(path);
+          onDereference(path, value, parent, key) {
+            expect(parent).toBe(schema.properties);
+            expect(parent[key]).toBe(value);
+            expect(value).toBe(Reflect.get(schema.definitions, path.slice("#/definitions/".length)));
+            dereferencedPaths.push(`${key} -> ${path}`);
           },
         },
       });
 
-      expect(dereferencedPaths).to.include("#/definitions/Name");
-      expect(dereferencedPaths).to.include("#/definitions/Email");
-      expect(dereferencedPaths).to.include("#/definitions/Address");
+      expect(dereferencedPaths.sort()).toEqual([
+        "address -> #/definitions/Address",
+        "email -> #/definitions/Email",
+        "name -> #/definitions/Name",
+      ]);
     });
   });
 
@@ -374,16 +406,17 @@ describe("Edge cases and option behaviors", () => {
 
       const bundledPaths: string[] = [];
       const parser = new $RefParser();
-      await parser.bundle(structuredClone(schema), {
+      await parser.bundle(schema, {
         bundle: {
-          onBundle: (path: string) => {
-            bundledPaths.push(path);
+          onBundle(path, value, parent, key) {
+            expect(parent).toBe(schema.properties);
+            expect(value).toBe(parent[key]);
+            expect(value).toEqual({ $ref: path });
+            bundledPaths.push(`${key} -> ${path}`);
           },
         },
       });
-
-      // At least one bundled ref should be reported
-      expect(bundledPaths.length).to.be.greaterThan(0);
+      expect(bundledPaths.sort()).toEqual(["a -> #/definitions/TypeA", "b -> #/definitions/TypeA"]);
     });
   });
 
@@ -489,7 +522,7 @@ describe("Edge cases and option behaviors", () => {
       };
 
       const result = await $RefParser.bundle(structuredClone(schema));
-      expect(result).to.have.property("definitions");
+      expect(result).toEqual(schema);
     });
 
     it("should work with static resolve method", async () => {
@@ -504,7 +537,9 @@ describe("Edge cases and option behaviors", () => {
       };
 
       const $refs = await $RefParser.resolve(structuredClone(schema));
-      expect($refs.paths().length).to.be.greaterThan(0);
+      expect($refs.paths()).toHaveLength(1);
+      expect($refs.get("#/properties/name")).toEqual({ type: "string" });
+      expect($refs.get("#/properties/name")).toBe($refs.get("#/definitions/Name"));
     });
   });
 
@@ -696,7 +731,15 @@ describe("Edge cases and option behaviors", () => {
   });
 
   describe("$refs pointing to arrays", () => {
-    it("should dereference $ref pointing to an array value", async () => {
+    it("dereferences a literal array and a pointer into it", async () => {
+      const tags = [{ name: "first" }, { name: "second" }];
+      const input = { tags, list: { $ref: "#/tags" }, tag: { $ref: "#/tags/1" } };
+      const result = await $RefParser.dereference<typeof input>(input);
+      expect(result.list).toBe(tags);
+      expect(result.tag).toBe(tags[1]);
+    });
+
+    it("should dereference a reference to an array schema", async () => {
       const schema = {
         type: "object",
         properties: {

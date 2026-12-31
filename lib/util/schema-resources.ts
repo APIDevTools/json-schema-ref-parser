@@ -1,9 +1,9 @@
 import * as url from "./url.js";
-import { assertPathsFit, type OperationLimits } from "./limits.js";
+import { assertPathsFit } from "./limits.js";
 import { isObject } from "./object.js";
 import type { ParserOptions } from "../options.js";
 import type { JSONSchema } from "../index.js";
-import type $Refs from "../refs.js";
+import type $Ref from "../ref.js";
 
 /** Legacy drafts ignore identifiers alongside $ref. Only draft-04 uses the unprefixed id keyword. */
 export type LegacyIdScope = false | "draft-04" | "draft-06" | "draft-07";
@@ -64,7 +64,17 @@ function rememberId(owner: object, parent: string, id: string, resolved: string)
 }
 
 export function getSchemaBasePath(basePath: string, value: unknown, legacyId?: LegacyIdScope, owner?: object) {
-  const schemaId = getSchemaId(value, legacyId);
+  return resolveId(basePath, getSchemaId(value, legacyId), owner);
+}
+
+/** Document roots can inherit a dialect but have no parent resource. */
+export function getDocumentBase<S extends object, O extends ParserOptions<S>>(ref: $Ref<S, O>) {
+  return ref.dynamicIdScope
+    ? resolveId(ref.path, getSchemaId(ref.value, ref.legacyIdScope, false), ref.$refs)
+    : ref.path;
+}
+
+function resolveId(basePath: string, schemaId?: string, owner?: object) {
   return schemaId ? ((owner && registeredId(owner, basePath, schemaId)) ?? url.resolve(basePath, schemaId)) : basePath;
 }
 
@@ -81,45 +91,51 @@ export function usesDynamicIdScope(value: unknown) {
 }
 
 export function registerSchemaResources<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
-  $refs: $Refs<S, O>,
-  basePath: string,
-  value: unknown,
-  pathType?: string,
-  dynamicIdScope = false,
+  ref: $Ref<S, O>,
   trustedSchemaIds?: ParserOptions<S>["trustedSchemaIds"],
   hasRetrievalPath = true,
 ) {
+  const { $refs, path: basePath, pathType, dynamicIdScope } = ref;
   if (!dynamicIdScope) {
     return;
   }
 
   // The browser's page URL is only a fallback base for an object supplied without a URL.
   const origin = hasRetrievalPath && url.isHttp(basePath) ? url.parse(basePath).origin : undefined;
-  walkSchema(value, basePath, dynamicIdScope, $refs, (node, sourcePath, scopeBase, legacyId, parentBase, schemaId) => {
+  walkSchema(ref, (node, sourcePath, scopeBase, legacyId, parentBase, schemaId) => {
     if (scopeBase !== parentBase) {
       if (schemaId && !scopeBase.includes("#")) {
         rememberId($refs, parentBase, schemaId, scopeBase);
       }
-      if (origin && url.isHttp(scopeBase) && url.parse(scopeBase).origin !== origin) {
-        const id = url.stripHash(scopeBase);
-        if (!trustedSchemaIds || !Object.hasOwn(trustedSchemaIds, id) || trustedSchemaIds[id] !== basePath) {
-          $refs._addLocalAlias(basePath, id, sourcePath, node);
-          return;
-        }
+      const id = url.stripHash(scopeBase);
+      if (
+        origin &&
+        url.isHttp(scopeBase) &&
+        url.parse(scopeBase).origin !== origin &&
+        (!trustedSchemaIds || !Object.hasOwn(trustedSchemaIds, id) || trustedSchemaIds[id] !== basePath)
+      ) {
+        $refs._addLocalAlias(basePath, id, sourcePath, node);
+      } else {
+        $refs._addAlias(scopeBase, node, pathType, dynamicIdScope, legacyId, sourcePath);
       }
-      $refs._addAlias(scopeBase, node, pathType, dynamicIdScope, legacyId, sourcePath);
+    }
+
+    // Drafts 4–7 use fragment-only identifiers. Later dialects separate
+    // static anchors from resource identifiers.
+    const anchor = legacyId
+      ? schemaId?.startsWith("#") && schemaId.slice(1)
+      : Object.hasOwn(node, "$anchor") && node.$anchor;
+    if (typeof anchor === "string" && /^[A-Za-z_][A-Za-z0-9._:-]*$/.test(anchor)) {
+      $refs._addAnchor(scopeBase, sourcePath, anchor);
     }
   });
 }
 
 /** Visit each object once per URI scope, keeping its physical path for resolvers and errors. */
-export function walkSchema(
-  value: unknown,
-  basePath: string,
-  dynamicIdScope: boolean,
-  owner: { readonly _limits: OperationLimits },
+export function walkSchema<S extends object, O extends ParserOptions<S>>(
+  ref: $Ref<S, O>,
   onObject: (
-    node: object,
+    node: Record<string, unknown>,
     path: string,
     scopeBase: string,
     legacyId: LegacyIdScope,
@@ -127,6 +143,7 @@ export function walkSchema(
     schemaId?: string,
   ) => void,
 ) {
+  const { value, path: basePath, dynamicIdScope, $refs: owner } = ref;
   const limits = owner._limits;
   const seen = dynamicIdScope ? new ScopeVisits() : new Set<object>();
   let sharedScopeChars = 0;
@@ -146,11 +163,11 @@ export function walkSchema(
     if (parents?.has(node)) {
       return;
     }
-    const legacyId = dynamicIdScope && getSchemaIdMode(node, inheritedLegacyId);
+    const legacyId =
+      dynamicIdScope &&
+      (inheritedLegacyId === undefined ? ref.legacyIdScope : getSchemaIdMode(node, inheritedLegacyId));
     const schemaId = dynamicIdScope ? readSchemaId(node, legacyId, inheritedLegacyId !== undefined) : undefined;
-    const scopeBase = schemaId
-      ? (registeredId(owner, parentBase, schemaId) ?? url.resolve(parentBase, schemaId))
-      : parentBase;
+    const scopeBase = resolveId(parentBase, schemaId, owner);
     let scopeKey = parentKey;
     let shared = false;
     if (seen instanceof Set) {
@@ -195,8 +212,8 @@ export function walkSchema(
 }
 
 /** Nested locations already carry the dialect selected by their own $schema. */
-export function getSchemaId(value: unknown, mode?: LegacyIdScope) {
-  return isObject(value) ? readSchemaId(value, mode ?? getSchemaIdMode(value), mode !== undefined) : undefined;
+export function getSchemaId(value: unknown, mode?: LegacyIdScope, nested = mode !== undefined) {
+  return isObject(value) ? readSchemaId(value, mode ?? getSchemaIdMode(value), nested) : undefined;
 }
 
 function readSchemaId(value: Record<string, unknown>, legacyId: LegacyIdScope, nested: boolean) {

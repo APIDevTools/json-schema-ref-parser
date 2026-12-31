@@ -65,7 +65,26 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
   /** Assign a value at a pointer, creating missing parent objects. */
   set(path: string, value: JSONValue) {
     const absolute = this._lookupPath(this._publicPath(path));
-    this._requireRef(absolute, path).set(absolute, value);
+    const ref = this._requireRef(absolute, path);
+    if (ref.sourcePath && url.getHash(absolute) === "#") {
+      // Write the owning slot. Pointer.set also updates its canonical alias.
+      return this._requireRef(ref.sourcePath, path).set(ref.sourcePath, value);
+    }
+    ref.set(absolute, value);
+  }
+
+  #aliasesByPath?: Map<string, $Ref<S, O>>;
+
+  /** Replacing a resource breaks the shared object identity with its registered URI. */
+  _updateAlias(path: string, value: JSONValue) {
+    if (!this.#aliasesByPath) {
+      return;
+    }
+    const source = this._aliases[url.stripHash(path)]?.sourcePath;
+    const alias = this.#aliasesByPath.get(source ? source + url.getHash(path).slice(1) : path);
+    if (alias) {
+      alias.value = value;
+    }
   }
 
   _get$Ref(path: string) {
@@ -151,14 +170,63 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
     return { resources, documents };
   }
 
+  // Index names by the physical resource, so canonical and retrieval URIs
+  // share an index while document-local aliases of the same URI stay separate.
+  #anchors?: Map<string, Map<string, string>>;
+
+  private _resourcePath(uri: string, local?: LocalAlias) {
+    if (local) {
+      return local.path;
+    }
+    const ref = this._getRef(uri);
+    return ref && (ref.sourcePath ?? ref.path + "#");
+  }
+
+  _addAnchor(scope: string, path: string, name: string) {
+    const resource = this._resourcePath(scope, this._localAlias(scope, path));
+    if (!resource || (path !== resource && !path.startsWith(resource + "/"))) {
+      return;
+    }
+    const anchors = (this.#anchors ??= new Map());
+    let names = anchors.get(resource);
+    if (!names) {
+      names = new Map();
+      anchors.set(resource, names);
+    }
+    if (!names.has(name)) {
+      this._limits.addIdentifier(name);
+      this._limits.addIdentifier(path);
+      names.set(name, "#" + path.slice(resource.length));
+    }
+  }
+
+  private _anchorPointer(uri: string, hash: string, local?: LocalAlias) {
+    if (!this.#anchors || hash.length < 2 || hash[1] === "/") {
+      return;
+    }
+    const resource = this._resourcePath(uri, local);
+    return resource && this.#anchors.get(resource)?.get(url.safeDecodeURIComponent(hash.slice(1)));
+  }
+
+  _hasAnchor(scope: string, path: string, hash: string) {
+    return this._anchorPointer(scope, hash, this._localAlias(scope, path)) !== undefined;
+  }
+
+  /** A newly loaded document may have registered the requested anchor during the read. */
+  _anchorPath(uri: string, local?: LocalAlias) {
+    const pointer = this.#anchors && this._anchorPointer(uri, url.getHash(uri), local);
+    return pointer ? url.stripHash(uri) + pointer : uri;
+  }
+
   /** Direct lookups start in the root document. An independently loaded URL takes precedence. */
   private _publicPath(path: string) {
-    if (!this.#localAliases.size) {
+    if (!this.#localAliases.size && !this.#anchors) {
       return path;
     }
     const root = this._getRoot().path;
-    const target = url.resolve(root, path);
-    return this._getRef(target) ? path : this._localize(target, this._localAlias(target, root));
+    const target = this._lookupPath(path);
+    const localized = this._localize(target, this._getRef(target) ? undefined : this._localAlias(target, root));
+    return localized === target ? path : localized;
   }
 
   /** Preserve the authored URI for output but use a document-specific path for cache lookups. */
@@ -184,7 +252,8 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
     return this.#localAliases.get(document)?.get(url.stripHash(target));
   }
 
-  private _localize(target: string, local: LocalAlias | undefined) {
+  private _localize(uri: string, local: LocalAlias | undefined) {
+    const target = this._anchorPath(uri, local);
     if (!local) {
       return target;
     }
@@ -220,6 +289,9 @@ export default class $Refs<S extends object = JSONSchema, O extends ParserOption
     $ref.dynamicIdScope = dynamicIdScope;
     $ref.legacyIdScope = legacyIdScope;
     $ref.sourcePath = sourcePath;
+    if (sourcePath) {
+      (this.#aliasesByPath ??= new Map()).set(sourcePath, $ref);
+    }
 
     this._aliases[withoutHash] = $ref;
     return $ref;

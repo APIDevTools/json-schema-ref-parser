@@ -2,9 +2,6 @@ import { describe, expect, it } from "vitest";
 import $RefParser, { type FileInfo } from "../../../lib/index.js";
 import type { DereferencedFixture } from "../../utils/dereferenced-fixture.js";
 
-const isBrowser = typeof window !== "undefined";
-const isWindows = /^win/.test(globalThis.process ? globalThis.process.platform : "");
-
 function createHttpResolver(remotes: Record<string, object>) {
   return {
     order: 1,
@@ -98,27 +95,24 @@ describe("Adapted $ref conformance scenarios", () => {
       expect(result.$defs.smallint.maximum).toBe(2);
     });
 
-    it("should resolve file URI pointers on non-Windows Node runtimes", async () => {
-      // Adapted from ref.json: "$id with file URI still resolves pointers - *nix"
-      if (isBrowser || isWindows) {
-        return;
-      }
-
-      const schema = {
-        $schema: "https://json-schema.org/draft/2020-12/schema",
-        $id: "file:///folder/file.json",
-        $defs: {
-          foo: {
-            type: "number",
-          },
-        },
-        $ref: "#/$defs/foo",
-      } as const;
-
-      const result = await $RefParser.dereference<DereferencedFixture<typeof schema>>(structuredClone(schema));
-
-      expect(result.type).toBe("number");
-    });
+    // https://github.com/json-schema-org/JSON-Schema-Test-Suite/blob/b66285956f2f5aa6115e2a320061a6151672c0c6/validation/tests/id.json
+    it.each(["file:///folder/file.json", "file:///c:/folder/file.json"])(
+      "resolves a pointer under %s without reading the file",
+      async ($id) => {
+        const schema = {
+          $schema: "https://json-schema.org/draft/2020-12/schema",
+          $id,
+          $defs: { foo: { type: "number" } },
+          $ref: "#/$defs/foo",
+        };
+        const options = { resolve: { file: false, http: false } } as const;
+        const refs = await $RefParser.resolve(schema, options);
+        expect(refs.paths()).toHaveLength(1);
+        expect(refs.get($id + "#/$defs/foo")).toBe(schema.$defs.foo);
+        const result = await $RefParser.dereference(schema, options);
+        expect(result).toEqual({ $schema: schema.$schema, $id, $defs: schema.$defs, type: "number" });
+      },
+    );
 
     it("should resolve empty tokens inside JSON Pointer segments", async () => {
       // Adapted from ref.json: "empty tokens in $ref json-pointer"

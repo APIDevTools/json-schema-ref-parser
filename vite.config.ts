@@ -10,6 +10,7 @@ export default defineConfig({
     ...(isBrowser ? { environmentOptions: { jsdom: { url: browserBaseUrl } } } : {}),
     globalSetup: isBrowser && !process.env.TEST_HTTP_BASE_URL ? ["./test/fixtures/server.ts"] : [],
     dir: "test",
+    expect: { requireAssertions: true },
     // Reuse the parser modules and jsdom instance within each worker.
     pool: "threads",
     isolate: false,

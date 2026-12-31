@@ -8,6 +8,8 @@ import parsedSchema from "./parsed.js";
 import dereferencedSchema from "./dereferenced.js";
 import { ResolverError, UnmatchedResolverError, JSONParserErrorGroup } from "../../../lib/util/errors.js";
 
+const isBrowser = typeof window !== "undefined";
+
 const selfSignedKey = `-----BEGIN PRIVATE KEY-----
 MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgtssiJGf4HoTmOR7a
 gQ0GVH3TzAHKnt246/BGc/CWMAuhRANCAARSXlthTDcst50Xy+gSjJKTqI8ut+gT
@@ -114,11 +116,7 @@ describe("options.resolve", () => {
     expect(schema).to.deep.equal(dereferencedSchema);
   });
 
-  it("should allow a custom HTTP resolver to control TLS behavior", async () => {
-    if (typeof window !== "undefined") {
-      return;
-    }
-
+  it.skipIf(isBrowser)("should allow a custom HTTP resolver to control TLS behavior", async () => {
     await withSelfSignedHttpsServer(async (schemaUrl) => {
       const insecureHttpResolver = {
         order: 1,
@@ -174,7 +172,7 @@ describe("options.resolve", () => {
     });
   });
 
-  it("should return _file url as it's written", async () => {
+  it("passes the original URL casing to a custom resolver", async () => {
     const schema = await $RefParser.dereference(path.abs("test/specs/resolvers/resolvers.yaml"), {
       resolve: {
         // A custom resolver for "foo://" URLs
@@ -289,9 +287,6 @@ describe("options.resolve", () => {
 
   it("should resolve Windows drive-letter paths through custom file resolvers", async () => {
     // Adapted from stoplightio/json-ref-resolver resolver.spec.ts: "windows file paths"
-    if (typeof window !== "undefined") {
-      return;
-    }
 
     const source = {
       schema: {
@@ -378,38 +373,37 @@ describe("options.resolve", () => {
     expect(schema).to.deep.equal(dereferencedSchema);
   });
 
-  if (typeof Promise === "function") {
-    it("should use a custom resolver that returns a promise", async () => {
-      const schema = await $RefParser.dereference(path.abs("test/specs/resolvers/resolvers.yaml"), {
-        resolve: {
-          // A custom resolver for "foo://" URLs
-          foo: {
-            canRead: /^foo:\/\//i,
-            read() {
-              return Promise.resolve({ bar: { baz: "hello world" } });
-            },
-          },
-          bar: {
-            canRead: /^bar:\/\//i,
-            read() {
-              return Promise.resolve({ Foo: { Baz: "hello world" } });
-            },
+  it("should use a custom resolver that returns a promise", async () => {
+    const schema = await $RefParser.dereference(path.abs("test/specs/resolvers/resolvers.yaml"), {
+      resolve: {
+        // A custom resolver for "foo://" URLs
+        foo: {
+          canRead: /^foo:\/\//i,
+          read() {
+            return Promise.resolve({ bar: { baz: "hello world" } });
           },
         },
-      });
-      expect(schema).to.deep.equal(dereferencedSchema);
+        bar: {
+          canRead: /^bar:\/\//i,
+          read() {
+            return Promise.resolve({ Foo: { Baz: "hello world" } });
+          },
+        },
+      },
     });
-  }
-
+    expect(schema).to.deep.equal(dereferencedSchema);
+  });
   it("should continue resolving if a custom resolver fails", async () => {
+    const attempts: string[] = [];
     const schema = await $RefParser.dereference(path.abs("test/specs/resolvers/resolvers.yaml"), {
       resolve: {
         // A custom resolver that always fails
         badResolver: {
           order: 1,
           canRead: true,
-          read() {
-            throw new Error("BOMB!!!");
+          read(file) {
+            attempts.push(file.url);
+            throw new Error("Try the next resolver");
           },
         },
         // A custom resolver for "foo://" URLs
@@ -423,6 +417,12 @@ describe("options.resolve", () => {
         },
       },
     });
+    expect(attempts).to.have.same.members([
+      path.unixify(path.abs("test/specs/resolvers/resolvers.yaml")),
+      path.unixify(path.abs("test/specs/resolvers/definitions/pet.yaml")),
+      "foo://bar.baz",
+      "bar://Foo.Baz",
+    ]);
     expect(schema).to.deep.equal(dereferencedSchema);
   });
 
@@ -512,7 +512,7 @@ describe("options.resolve", () => {
     ]);
   });
 
-  it("should preserver capitalization", async () => {
+  it("preserves capitalization when the resolver calls a callback", async () => {
     const parser = new $RefParser();
     let parsed: string | undefined;
     await parser.dereference(
@@ -591,7 +591,7 @@ describe("options.resolve", () => {
     expect(schema).toEqual({ type: "string" });
   });
 
-  it("should block unsafe URLs when safeUrlResolver is true (default)", async () => {
+  it.skipIf(isBrowser)("should block unsafe URLs when safeUrlResolver is true (default)", async () => {
     const unsafeUrls = [
       "http://localhost/schema.json",
       "http://127.0.0.1/schema.json",
@@ -600,20 +600,15 @@ describe("options.resolve", () => {
       "http://172.16.0.1/schema.json",
     ];
 
-    // if we're in the browser, skip the test
-    if (typeof window !== "undefined") {
-      return;
-    }
     for (const unsafeUrl of unsafeUrls) {
       const err = await helper.rejection($RefParser.dereference({ $ref: unsafeUrl }), Error);
-      expect(err.message).to.contain("Unable to resolve $ref pointer");
+      expect(err.message).toBe(`Unable to resolve $ref pointer "${unsafeUrl}"`);
     }
   });
 
   it("should allow unsafe URLs when safeUrlResolver is false", async () => {
     const mockHttpResolver = {
       order: 200,
-      canRead: /^https?:\/\//i,
       safeUrlResolver: false,
       read() {
         return { type: "object", properties: { test: { type: "string" } } };

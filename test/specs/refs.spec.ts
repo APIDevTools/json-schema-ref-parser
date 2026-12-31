@@ -47,14 +47,14 @@ describe("$Refs object", () => {
   describe("values", () => {
     it("should return the same data as `toJSON()`", async () => {
       const $refs = await $RefParser.resolve(root);
-      expect($refs.toJSON()).to.deep.equal($refs.values());
+      expect($refs.toJSON()).toEqual(documents);
     });
 
     it("should serialize correctly when nested in another object", async () => {
       const $refs = await $RefParser.resolve(root);
       const serialized: unknown = JSON.parse(JSON.stringify({ $refs }));
 
-      expect(serialized).toHaveProperty("$refs", $refs.values());
+      expect(serialized).toEqual({ $refs: documents });
     });
 
     it("should return the paths and values of all resolved files", async () => {

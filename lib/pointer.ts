@@ -3,7 +3,7 @@ import $Ref from "./ref.js";
 import { assertDepth, type LookupSteps, type ResolutionContext } from "./util/limits.js";
 import * as url from "./util/url.js";
 import { JSONParserError, InvalidPointerError, MissingPointerError, isHandledError } from "./util/errors.js";
-import { getSchemaBasePath, getSchemaIdMode, type LegacyIdScope } from "./util/schema-resources.js";
+import { getDocumentBase, getSchemaIdMode, type LegacyIdScope } from "./util/schema-resources.js";
 import {
   getReferenceLocation,
   isObject,
@@ -167,6 +167,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
     if (tokens.length === 0) {
       // There are no tokens, replace the entire object with the new value
       this.value = value;
+      this.$ref.$refs._updateAlias(this.$ref.path + "#", value);
       return value;
     }
 
@@ -189,6 +190,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
     const token = tokens[tokens.length - 1];
     resolveIf$Ref<S, O>(this, options, token);
     setValue(this, token, value);
+    this.$ref.$refs._updateAlias(Pointer.join(this.location.path, token), value);
 
     // Return the updated object
     return obj;
@@ -205,7 +207,7 @@ class Pointer<S extends object = JSONSchema, O extends ParserOptions<S> = Parser
       path,
       dynamicIdScope,
       legacyIdScope: applyId ? getSchemaIdMode(this.value, legacyIdScope) : legacyIdScope,
-      scopeBase: applyId ? getSchemaBasePath(base, this.value, undefined, $refs) : base,
+      scopeBase: applyId ? getDocumentBase(this.$ref) : base,
     };
   }
 
@@ -305,7 +307,7 @@ function resolveIf$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
   try {
     // Pure reference chains can be followed iteratively. Extended refs still use
     // the existing one-hop behavior because their values must be merged on return.
-    while ($Ref.isAllowed$Ref(pointer.value, options)) {
+    while ($Ref.isAllowed$Ref(pointer.value, options, pointer.$ref.$refs, pointer.location)) {
       const extended = $Ref.isExtended$Ref(pointer.value, pointer.context?.lookup);
       const sourceValue = pointer.value;
       const parentPath = pointer.path;

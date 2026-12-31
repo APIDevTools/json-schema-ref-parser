@@ -15,8 +15,9 @@ describe("Dereference max depth", () => {
   it("should throw RangeError when max depth is exceeded", async () => {
     const schema = nestedSchema(600);
     const parser = new $RefParser();
-    await expect(parser.dereference(schema)).rejects.toThrow(RangeError);
-    await expect(parser.dereference(schema)).rejects.toThrow(/Maximum dereference depth/);
+    const result = parser.dereference(schema);
+    await expect(result).rejects.toThrow(RangeError);
+    await expect(result).rejects.toThrow(/Maximum dereference depth \(500\) exceeded at #\/properties/);
   });
 
   it("should allow configuring max depth", async () => {
@@ -29,8 +30,29 @@ describe("Dereference max depth", () => {
     // Should succeed with a higher max depth
     const parser2 = new $RefParser<NestedSchema>();
     const result = await parser2.dereference(schema, { dereference: { maxDepth: 50 } });
-    expect(result).toBeDefined();
-    expect(result.type).toBe("object");
+    expect(result).toEqual(nestedSchema(20));
+  });
+
+  it("traverses a deep recursive schema at the default maxDepth", async () => {
+    const branches: object[] = [{ $ref: "#/$defs/model" }];
+    for (let i = 0; i < 80; i++) {
+      branches.push({ properties: { child: { $ref: "#/$defs/branches/" + i } } });
+    }
+    interface Branch {
+      properties: { child: Branch };
+    }
+    const parser = new $RefParser<{ $defs: { model: Branch } }>();
+    const result = await parser.dereference({
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      $defs: { model: { properties: { child: { $ref: "#/$defs/branches/80" } } }, branches },
+    });
+    const { model } = result.$defs;
+    let current = model;
+    for (let i = 0; i < branches.length; i++) {
+      current = current.properties.child;
+    }
+    expect(current).toBe(model);
+    expect(parser.$refs.circular).toBe(true);
   });
 
   it("checks depth even when an earlier occurrence cached the target", async () => {

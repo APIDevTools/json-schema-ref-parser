@@ -13,7 +13,7 @@ interface RecursiveSchema {
 
 describe("Issue #370: $ref with sibling keys and recursive model", () => {
   it("should dereference when $ref is wrapped in allOf (old Pydantic format)", async () => {
-    const schema = await $RefParser.dereference<RecursiveSchema>({
+    const schema = await $RefParser.dereference<RecursiveSchema & { allOf: [RecursiveModel] }>({
       $defs: {
         RecursiveModel: {
           additionalProperties: false,
@@ -35,14 +35,15 @@ describe("Issue #370: $ref with sibling keys and recursive model", () => {
 
     // The children.items should be a circular reference to the RecursiveModel
     const properties = schema.$defs.RecursiveModel.properties;
-    expect(properties.children.items).toBeDefined();
+    expect(schema.allOf[0]).toBe(schema.$defs.RecursiveModel);
+    expect(properties.children.items).toBe(schema.$defs.RecursiveModel);
     expect(properties.children.items.title).toBe("RecursiveModel");
     // Should not contain unresolved $ref
     expect(properties.children.items.$ref).toBeUndefined();
   });
 
   it("should dereference when $ref is a sibling alongside $defs (new Pydantic format)", async () => {
-    const schema = await $RefParser.dereference<RecursiveSchema>({
+    const schema = await $RefParser.dereference<RecursiveSchema & RecursiveModel>({
       $defs: {
         RecursiveModel: {
           additionalProperties: false,
@@ -62,12 +63,11 @@ describe("Issue #370: $ref with sibling keys and recursive model", () => {
       $ref: "#/$defs/RecursiveModel",
     });
 
-    // The $defs.RecursiveModel should exist and be properly dereferenced
-    expect(schema.$defs).toBeDefined();
-    expect(schema.$defs.RecursiveModel).toBeDefined();
-
+    expect(schema).not.toHaveProperty("$ref");
+    expect(schema.title).toBe("RecursiveModel");
     const properties = schema.$defs.RecursiveModel.properties;
-    expect(properties.children.items).toBeDefined();
+    expect(schema.properties.children.items).toBe(schema.$defs.RecursiveModel);
+    expect(properties.children.items).toBe(schema.$defs.RecursiveModel);
     expect(properties.children.items.title).toBe("RecursiveModel");
     // Should NOT contain unresolved $ref with %24defs encoding
     expect(properties.children.items.$ref).toBeUndefined();

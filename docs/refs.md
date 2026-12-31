@@ -64,3 +64,36 @@ refs.set("#/properties/color/default", "black");
 refs.set("#/required/-", "color");
 console.log(refs.get("#/required")); // ["color"]
 ```
+
+### Named references
+
+A JSON Pointer and a static anchor can address the same object. In a draft 2019-09 or 2020-12 schema,
+declare the name with `$anchor` and reference it with a leading `#`. Names belong to a schema resource,
+so a nested resource with its own `$id` can reuse a name.
+
+```javascript
+import $RefParser from "@apidevtools/json-schema-ref-parser";
+
+const refs = await $RefParser.resolve({
+  $schema: "https://json-schema.org/draft/2020-12/schema",
+  $defs: {
+    address: { $anchor: "address", type: "object" },
+  },
+  properties: {
+    billing: { $ref: "#address" },
+    shipping: { $ref: "#/$defs/address" },
+  },
+});
+
+console.log(refs.get("#address") === refs.get("#/$defs/address")); // true
+console.log(refs.get("#/properties/billing") === refs.get("#/properties/shipping")); // true
+```
+
+The registry records names when it resolves a document. You can use `refs.set("#address", value)` to
+replace the target. If you add, remove or rename identifiers or anchors, call `resolve()` again on
+the updated schema to rebuild the index.
+
+Draft-04 uses `id: "#address"`. Draft-06 and draft-07 use `$id: "#address"`.
+An imported document can declare its own dialect with `$schema`. Otherwise it uses the root document's
+identifier rules. An unregistered local name stays unchanged during dereferencing. These rules cover
+static `$ref` targets. The parser does not evaluate `$dynamicRef` or validate instance data.

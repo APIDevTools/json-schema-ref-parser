@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import $RefParser, { JSONParserError } from "../../../lib/index.js";
+import helper from "../../utils/helper.js";
+import $RefParser, { ResolverError } from "../../../lib/index.js";
 import path from "../../utils/path.js";
 
 describe.skipIf(typeof window !== "undefined")("Relative file references", () => {
@@ -23,14 +24,19 @@ describe.skipIf(typeof window !== "undefined")("Relative file references", () =>
   });
 
   it("uses the referring file's directory by default", async () => {
-    await expect($RefParser.dereference(path.rel("schemas/accountList.json"))).rejects.toBeInstanceOf(JSONParserError);
+    const error = await helper.rejection($RefParser.dereference(path.rel("schemas/accountList.json")), ResolverError);
+    expect(error.ioErrorCode).toBe("ENOENT");
+    expect(path.unixify(error.source ?? "")).toBe(path.unixify(path.abs("schemas/schemas/account.json")));
   });
 
   it("rejects file-relative imports when anchored to the working directory", async () => {
-    await expect(
+    const error = await helper.rejection(
       $RefParser.dereference(path.rel("schemas-relative/accountList.json"), {
         dereference: { externalReferenceResolution: "root" },
       }),
-    ).rejects.toBeInstanceOf(JSONParserError);
+      ResolverError,
+    );
+    expect(error.ioErrorCode).toBe("ENOENT");
+    expect(path.unixify(error.source ?? "")).toBe(path.unixify(path.abs("account.json")));
   });
 });

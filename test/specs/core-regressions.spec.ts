@@ -6,6 +6,7 @@ import $RefParser, {
   ParserError,
   type FileInfo,
 } from "../../lib/index.js";
+import helper from "../utils/helper.js";
 import binaryParser from "../../lib/parsers/binary.js";
 import jsonParser from "../../lib/parsers/json.js";
 import textParser from "../../lib/parsers/text.js";
@@ -17,16 +18,19 @@ describe("core regressions", () => {
   });
 
   describe("boolean schemas", () => {
-    it("accepts false and true through every public operation", async () => {
-      const parsed: boolean = await $RefParser.parse(false);
-      const bundled: boolean = await $RefParser.bundle(false);
-      const dereferenced: boolean = await $RefParser.dereference(true);
-      const $refs = await $RefParser.resolve(false);
+    it.each([false, true])("accepts %s through every public operation", async (input) => {
+      const parsed: boolean = await $RefParser.parse(input);
+      const bundled: boolean = await $RefParser.bundle(input);
+      const dereferenced: boolean = await $RefParser.dereference(input);
+      const $refs = await $RefParser.resolve(input);
 
-      expect(parsed).toBe(false);
-      expect(bundled).toBe(false);
-      expect(dereferenced).toBe(true);
-      expect($refs.get($refs.paths()[0])).toBe(false);
+      expect(parsed).toBe(input);
+      expect(bundled).toBe(input);
+      expect(dereferenced).toBe(input);
+      expect($refs.paths()).toHaveLength(1);
+      expect($refs.get($refs.paths()[0])).toBe(input);
+      expect($refs.exists("#")).toBe(true);
+      expect($refs.get("#")).toBe(input);
     });
   });
 
@@ -42,12 +46,18 @@ describe("core regressions", () => {
     });
 
     it("reports a missing pointer when traversal reaches a primitive", async () => {
-      await expect(
+      const error = await helper.rejection(
         $RefParser.dereference({
           definitions: { answer: 42 },
           use: { $ref: "#/definitions/answer/value" },
         }),
-      ).rejects.toBeInstanceOf(MissingPointerError);
+        MissingPointerError,
+      );
+      expect(error).toMatchObject({
+        targetToken: "value",
+        targetFound: "#/definitions/answer",
+        parentPath: "#/use",
+      });
     });
 
     it("resolves property names containing a literal percent sign", async () => {
@@ -59,8 +69,12 @@ describe("core regressions", () => {
       expect(result.use).toEqual({ type: "number" });
     });
 
-    it("uses the invalid-pointer error code", () => {
-      expect(new InvalidPointerError("bad", "schema.json#bad").code).toBe("EINVALIDPOINTER");
+    it("reports an invalid pointer through the public registry lookup", async () => {
+      const refs = await $RefParser.resolve({ type: "string" });
+      expect(refs.exists("#bad")).toBe(false);
+      const lookup = () => refs.get("#bad");
+      expect(lookup).toThrow(InvalidPointerError);
+      expect(lookup).toThrow(expect.objectContaining({ code: "EINVALIDPOINTER" }));
     });
   });
 
@@ -238,13 +252,32 @@ describe("core regressions", () => {
       await expect(parse("a: 1\n---\nb: 2")).rejects.toThrow("expected a single document");
     });
 
-    it("strips only a leading BOM and parses every JSON value shape", async () => {
-      await expect(jsonParser.parse(jsonFile("array.json", "\uFEFF[1,2]"))).resolves.toEqual([1, 2]);
-      await expect(jsonParser.parse(jsonFile("boolean.json", "\uFEFFfalse"))).resolves.toBe(false);
+    it.each([
+      { kind: "array", value: [1, 2] },
+      { kind: "object", value: { enabled: false } },
+      { kind: "boolean", value: false },
+      { kind: "string", value: "kept\uFEFFinside" },
+      { kind: "number", value: -1.25 },
+      { kind: "null", value: null },
+    ])("strips a leading BOM before a JSON $kind", async ({ kind, value }) => {
+      const file = jsonFile(kind + ".json", "\uFEFF" + JSON.stringify(value));
+      await expect(jsonParser.parse(file)).resolves.toStrictEqual(value);
+    });
+
+    it("rejects a BOM after whitespace or another BOM", async () => {
+      for (const prefix of [" ", "\uFEFF"]) {
+        const error = await helper.rejection(
+          jsonParser.parse(jsonFile("extra.json", prefix + "\uFEFFtrue")),
+          ParserError,
+        );
+        expect(error).toMatchObject({ code: "EPARSER", source: "extra.json" });
+      }
     });
 
     it("does not accept arbitrary junk before a JSON object", async () => {
-      await expect(jsonParser.parse(jsonFile("junk.json", 'junk {"valid":true}'))).rejects.toBeInstanceOf(ParserError);
+      const error = await helper.rejection(jsonParser.parse(jsonFile("junk.json", 'junk {"valid":true}')), ParserError);
+      expect(error.source).toBe("junk.json");
+      expect(error.code).toBe("EPARSER");
     });
 
     it("matches text and binary extensions before a query string", () => {

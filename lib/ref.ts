@@ -124,18 +124,22 @@ class $Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOpt
     return ref !== undefined && ref[0] !== "#";
   }
 
-  /** Internal pointers are always eligible. External references may be disabled by the caller. */
+  /** Only registered plain names act as internal references alongside JSON Pointers. */
   static isAllowed$Ref<S extends object = JSONSchema>(
     value: unknown,
     options?: ParserOptions<S>,
+    refs?: Pick<$Refs<S>, "_hasAnchor">,
+    location?: { scopeBase: string; path: string },
   ): value is ReferenceObject {
     const ref = referenceString(value);
     if (!ref) {
       return false;
     }
-    // The leading separator may be URI-escaped. Other fragments are anchors, not pointers.
     return ref[0] === "#"
-      ? ref.length === 1 || ref[1] === "/" || /^#%2f/i.test(ref)
+      ? ref.length === 1 ||
+          ref[1] === "/" ||
+          /^#%2f/i.test(ref) ||
+          Boolean(location && refs?._hasAnchor(location.scopeBase, location.path, ref))
       : options?.resolve?.external !== false;
   }
 

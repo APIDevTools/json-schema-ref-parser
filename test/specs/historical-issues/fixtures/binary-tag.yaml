@@ -5,4 +5,5 @@ Person:
       type: string
     data:
       type: string
-      default: "base64data"
+      default: !!binary |-
+        SGVsbG8=

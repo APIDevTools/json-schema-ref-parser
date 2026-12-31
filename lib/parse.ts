@@ -34,17 +34,12 @@ export function registerDocument<S extends object>(
   hasRetrievalPath = true,
 ) {
   ref.value = value;
-  ref.dynamicIdScope = usesDynamicIdScope(value);
-  ref.legacyIdScope = getSchemaIdMode(value);
-  registerSchemaResources(
-    ref.$refs,
-    ref.path,
-    value,
-    ref.pathType,
-    ref.dynamicIdScope,
-    options.trustedSchemaIds,
-    hasRetrievalPath,
-  );
+  // Each URL is loaded once. Use a single default dialect for undeclared
+  // documents, independent of which referencing branch reaches them first.
+  const root = ref.$refs._getRoot();
+  ref.dynamicIdScope = root.dynamicIdScope || usesDynamicIdScope(value);
+  ref.legacyIdScope = getSchemaIdMode(value, root.legacyIdScope);
+  registerSchemaResources(ref, options.trustedSchemaIds, hasRetrievalPath);
 }
 
 /**

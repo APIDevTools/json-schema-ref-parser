@@ -7,7 +7,13 @@ import parse from "../parse.js";
 import { resolveReferencePath } from "./reference-path.js";
 import * as url from "../util/url.js";
 import { isHandledError } from "../util/errors.js";
-import { countSharedScope, getSchemaBasePath, getSchemaIdMode, type LegacyIdScope } from "../util/schema-resources.js";
+import {
+  countSharedScope,
+  getDocumentBase,
+  getSchemaBasePath,
+  getSchemaIdMode,
+  type LegacyIdScope,
+} from "../util/schema-resources.js";
 import type $Refs from "../refs.js";
 import type { ExcludedPathMatcher, ParserOptions } from "../options.js";
 import type $RefParser from "../index.js";
@@ -78,7 +84,7 @@ export default async function resolveExternalWithMatcher<S extends object, O ext
 ) {
   const root = parser.$refs._getRoot();
   const rootPath = root.path;
-  const rootScopeBase = root.dynamicIdScope ? getSchemaBasePath(rootPath, parser.schema) : rootPath;
+  const rootScopeBase = getDocumentBase(root);
   const context: ResolveContext<S, O> = {
     $refs: parser.$refs,
     options,
@@ -184,7 +190,7 @@ async function crawlOccurrence<S extends object, O extends ParserOptions<S>>(
   visitOccurrence(context, value, occurrence.scopeBase, pathFromRoot);
 
   const nextActiveObjects: ObjectChain = { value, parent: activeObjects };
-  if ($Ref.isAllowed$Ref(value, context.options)) {
+  if ($Ref.isAllowed$Ref(value, context.options, context.$refs, occurrence)) {
     const traversed = await crawlReferenceOccurrence(occurrence, value, pathFromRoot, activeReferences, context);
     if (traversed instanceof PendingAlias) {
       // A pointer may cross a missing alias partway through its tokens.
@@ -410,7 +416,7 @@ async function completeExternalDocumentInventory<S extends object, O extends Par
       continue;
     }
 
-    const scopeBase = ref.dynamicIdScope ? getSchemaBasePath(ref.path, ref.value) : ref.path;
+    const scopeBase = getDocumentBase(ref);
     await crawlPhysicalOccurrence(
       ref.value,
       ref.path + "#",
@@ -560,11 +566,12 @@ async function selectTarget<S extends object, O extends ParserOptions<S>>(
   const isAlias = context.$refs._aliases[ref.path] === ref;
   if (current.dynamicIdScope && !isAlias) {
     current.legacyIdScope = getSchemaIdMode(current.value, current.legacyIdScope);
-    current.scopeBase = getSchemaBasePath(current.scopeBase, current.value, undefined, context.$refs);
+    current.scopeBase = getDocumentBase(ref);
   }
 
   let tokens: string[];
   try {
+    resolvedPath = context.$refs._anchorPath(resolvedPath);
     tokens = Pointer.parse(resolvedPath);
   } catch {
     return;
@@ -612,7 +619,7 @@ async function followIntermediateReferences<S extends object, O extends ParserOp
   let current = initial;
   let referenceChain = activeReferences;
 
-  while ($Ref.isAllowed$Ref(current.value, context.options)) {
+  while ($Ref.isAllowed$Ref(current.value, context.options, context.$refs, current)) {
     const reference = current.value;
     steps.add(Math.floor(Object.keys(reference).length / 64));
     const followed = await followReference(current, reference, referenceChain, context, steps);

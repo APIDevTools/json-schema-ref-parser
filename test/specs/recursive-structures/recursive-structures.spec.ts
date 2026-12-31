@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import $RefParser from "../../../lib/index.js";
+import { checkReferences } from "../../utils/bundle.js";
 import type { DereferencedFixture } from "../../utils/dereferenced-fixture.js";
 
 describe("Recursive data structure schemas", () => {
@@ -21,17 +22,22 @@ describe("Recursive data structure schemas", () => {
     } as const;
 
     it("should detect circular reference", async () => {
-      const parser = new $RefParser();
-      await parser.dereference(structuredClone(schema));
-      expect(parser.$refs.circular).to.equal(true);
+      const parser = new $RefParser<DereferencedFixture<typeof schema>>();
+      const result = await parser.dereference(structuredClone(schema));
+      expect(parser.$refs.circular).toBe(true);
+      const node = result.definitions.LinkedListNode;
+      expect(result.properties.next.oneOf[0]).toBe(node);
+      expect(node.properties.next.oneOf[0]).toBe(node);
+      expect(node.properties.next.oneOf[1]).toEqual({ type: "null" });
     });
 
     it("should handle circular: ignore", async () => {
       const parser = new $RefParser();
-      await parser.dereference(structuredClone(schema), {
+      const result = await parser.dereference(structuredClone(schema), {
         dereference: { circular: "ignore" },
       });
       expect(parser.$refs.circular).to.equal(true);
+      expect(JSON.parse(JSON.stringify(result))).toEqual(schema);
     });
 
     it("should throw with circular: false", async () => {
@@ -83,6 +89,9 @@ describe("Recursive data structure schemas", () => {
 
       // Non-circular Metadata ref should still be fully resolved
       const metadata = result.definitions.FSNode.properties.metadata;
+      expect(result.properties.children.items).toBe(result.definitions.FSNode);
+      expect(result.definitions.FSNode.properties.children.items).toBe(result.definitions.FSNode);
+      expect(metadata).toBe(result.definitions.Metadata);
       expect(metadata.type).to.equal("object");
       expect(metadata.properties.createdAt).to.deep.equal({ type: "string", format: "date-time" });
     });
@@ -140,6 +149,12 @@ describe("Recursive data structure schemas", () => {
       const post = result.definitions.Post;
       expect(post.type).to.equal("object");
       expect(post.properties.content).to.deep.equal({ type: "string" });
+      expect(result.properties.user).toBe(user);
+      expect(user.properties.friends.items).toBe(user);
+      expect(user.properties.bestFriend).toBe(user);
+      expect(user.properties.posts.items).toBe(post);
+      expect(post.properties.author).toBe(user);
+      expect(post.properties.likes.items).toBe(user);
     });
 
     it("should fire onCircular for each circular occurrence", async () => {
@@ -153,9 +168,12 @@ describe("Recursive data structure schemas", () => {
           },
         },
       });
-      // There should be multiple circular occurrences:
-      // User.friends -> User, User.bestFriend -> User, Post.author -> User, Post.likes -> User
-      expect(circularPaths.length).toBeGreaterThanOrEqual(4);
+      expect(circularPaths.map((path) => path.slice(path.indexOf("#"))).sort()).toEqual([
+        "#/definitions/Post/properties/author",
+        "#/definitions/Post/properties/likes/items",
+        "#/definitions/User/properties/bestFriend",
+        "#/definitions/User/properties/friends/items",
+      ]);
     });
   });
 
@@ -209,13 +227,20 @@ describe("Recursive data structure schemas", () => {
       // BinaryOp left/right should reference Expression (circular)
       const binaryOp = result.definitions.BinaryOp;
       expect(binaryOp.properties.operator.enum).to.deep.equal(["+", "-", "*", "/"]);
+      const { Expression, UnaryOp } = result.definitions;
+      expect(result.oneOf[0]).toBe(literal);
+      expect(result.oneOf[1]).toBe(binaryOp);
+      expect(result.oneOf[2]).toBe(UnaryOp);
+      expect(binaryOp.properties.left).toBe(Expression);
+      expect(binaryOp.properties.right).toBe(Expression);
+      expect(UnaryOp.properties.operand).toBe(Expression);
     });
 
     it("should bundle recursive oneOf schema", async () => {
       const parser = new $RefParser();
       const result = await parser.bundle(structuredClone(schema));
-      // After bundling, recursive refs should remain as internal $ref pointers
-      expect(result).to.have.property("definitions");
+      checkReferences(result);
+      expect(result).toEqual(schema);
     });
   });
 
@@ -264,6 +289,12 @@ describe("Recursive data structure schemas", () => {
 
       const author = result.definitions.Author;
       expect(author.properties.name).to.deep.equal({ type: "string" });
+      expect(result.properties.thread).toBe(comment);
+      expect(comment.properties.author).toBe(author);
+      expect(comment.properties.replies.items).toBe(comment);
+      expect(comment.properties.parentComment.oneOf[0]).toBe(comment);
+      expect(comment.properties.parentComment.oneOf[1]).toEqual({ type: "null" });
+      expect(author.properties.recentComments.items).toBe(comment);
     });
   });
 });

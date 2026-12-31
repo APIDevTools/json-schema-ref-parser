@@ -1,9 +1,9 @@
 {
   "definitions": {
     "bstring": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 100
-    }
+      "oneOf": [{ "$ref": "#/definitions/text" }, { "$ref": "#/definitions/count" }]
+    },
+    "text": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "count": { "type": "number" }
   }
 }

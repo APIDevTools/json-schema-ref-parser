@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { lookup } from "../utils/bundle.js";
 import $RefParser, { $Refs, JSONParserError, JSONParserErrorGroup } from "../../lib/index.js";
 
 const root = "mem://schemas/root.json";
@@ -69,17 +70,28 @@ describe("reference work per operation", () => {
   for (const operation of ["bundle", "dereference"] as const) {
     it(`shares the allowance across nested pointer lookups in ${operation}`, async () => {
       const run = (maxReferenceSteps: number) =>
-        $RefParser[operation](root, nestedPointers(), { dereference: { maxReferenceSteps }, continueOnError: true });
+        $RefParser[operation]<ReturnType<typeof nestedPointers>>(root, nestedPointers(), {
+          dereference: { maxReferenceSteps },
+          continueOnError: true,
+        });
       await expect(run(0)).rejects.toThrow(/maxReferenceSteps \(0\)/);
-      await expect(run(1000)).resolves.toBeDefined();
+      const result = await run(1000);
+      if (operation === "bundle") {
+        expect(result.entry.$ref).toBe("#/nodes/15" + "/child".repeat(15));
+        expect(lookup(result, result.entry.$ref)).toEqual({ type: "string" });
+      } else {
+        expect(result.entry).toEqual({ type: "string" });
+        expect(result.entry).toBe(result.nodes[0]);
+      }
     });
 
     it(`allows independent short lookups in ${operation}`, async () => {
       const target = { type: "string" };
       const list = Array.from({ length: 64 }, (_, i) => ({ $ref: "#/target", title: String(i) }));
-      await expect(
-        $RefParser[operation](root, { list, target }, { dereference: { maxReferenceSteps: 0 } }),
-      ).resolves.toBeDefined();
+      const expected =
+        operation === "bundle" ? structuredClone(list) : list.map(({ title }) => ({ type: "string", title }));
+      const result = await $RefParser[operation](root, { list, target }, { dereference: { maxReferenceSteps: 0 } });
+      expect(result).toEqual({ target: { type: "string" }, list: expected });
     });
   }
 
@@ -99,7 +111,8 @@ describe("reference work per operation", () => {
         dereference: { maxReferenceSteps },
       });
     await expect(run(0)).rejects.toThrow(/maxReferenceSteps/);
-    await expect(run(1000)).resolves.toBeDefined();
+    const refs = await run(1000);
+    expect(refs.get("#/entry")).toEqual({ type: "string" });
   });
 
   it("shares one merge limit between resolution and dereferencing", async () => {
@@ -138,12 +151,12 @@ describe("reference work per operation", () => {
     await expect(
       $RefParser.resolve(schema, { resolveExcludedPathMatcher: () => false, dereference: { maxReferenceSteps: 3 } }),
     ).rejects.toThrow(/maxReferenceSteps/);
-    await expect(
-      $RefParser.resolve(schema, {
-        resolveExcludedPathMatcher: (path) => path === "#/second",
-        dereference: { maxReferenceSteps: 0 },
-      }),
-    ).resolves.toBeDefined();
+    const refs = await $RefParser.resolve(schema, {
+      resolveExcludedPathMatcher: (path) => path === "#/second",
+      dereference: { maxReferenceSteps: 0 },
+    });
+    expect(refs.get("#/first")).toBe(item);
+    expect(refs.get("#/second")).toBe(item);
   });
 
   it("counts keys revisited when an alias inherits another schema base", async () => {

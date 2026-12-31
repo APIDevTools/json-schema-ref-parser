@@ -1,44 +1,23 @@
-import { assert, describe, it, expect } from "vitest";
+import { describe, it, expect } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import path from "../../utils/path.js";
-import Pointer from "../../../lib/pointer.js";
-import { isObject } from "../../../lib/util/reference-location.js";
+import { checkReferences, lookup, reopenBundle } from "../../utils/bundle.js";
 import externalSchema from "./schemaB.json";
 
-// A JSON Pointer must work by literal lookup, without following a $ref on the way.
-function lookup(schema: unknown, pointer: string) {
-  let target = schema;
-  for (const token of Pointer.parse(pointer)) {
-    assert(isObject(target), pointer);
-    expect(Object.hasOwn(target, token), pointer).toBe(true);
-    target = target[token];
-  }
-  return target;
-}
-
-function checkReferences(schema: unknown) {
-  function visit(value: unknown) {
-    if (!isObject(value)) {
-      return;
-    }
-    if (typeof value.$ref === "string") {
-      expect(value.$ref).toMatch(/^#/);
-      lookup(schema, value.$ref);
-    }
-    Object.values(value).forEach(visit);
-  }
-  visit(schema);
-}
-
 async function reopenNestedResource(bundle: object) {
-  const resolved = await $RefParser.dereference(
-    "https://example.com/relocated.json",
-    JSON.parse(JSON.stringify(bundle)),
-    { resolve: { file: false, http: false } },
-  );
-  const properties = lookup(resolved, "#/$defs/Sub/properties");
-  assert(isObject(properties));
-  return properties;
+  const resolved = await reopenBundle<{ $defs: { Sub: { properties: Record<string, unknown> } } }>(bundle);
+  return resolved.$defs.Sub.properties;
+}
+
+async function checkPrices(bundle: unknown, key: string) {
+  interface Price {
+    properties: Record<string, { allOf: object[] }> & { fee: { properties: { modificationFee: object } } };
+  }
+  const { properties } = await reopenBundle<Price>(bundle);
+  const [amount, override] = properties[key].allOf;
+  expect(amount).toEqual({ type: "object", properties: { amount: { type: "number", format: "float" } } });
+  expect(override).toEqual({ type: "object", format: "float" });
+  expect(properties.fee.properties.modificationFee).toBe(amount);
 }
 
 describe("Issue #338: bundle() should not create refs through refs", () => {
@@ -56,6 +35,7 @@ describe("Issue #338: bundle() should not create refs through refs", () => {
       );
 
       checkReferences(schema);
+      await checkPrices(schema, propertyName);
     },
   );
 
@@ -64,6 +44,7 @@ describe("Issue #338: bundle() should not create refs through refs", () => {
     const schema = await parser.bundle(path.rel("test/specs/bundle-ref-through-ref/schemaA.json"));
 
     checkReferences(schema);
+    await checkPrices(schema, "purchaseRate");
   });
 
   it("resolves multi-level nested $ref chains when bundling an external schema", async () => {

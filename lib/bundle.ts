@@ -4,6 +4,7 @@ import Pointer, { hasOwnToken } from "./pointer.js";
 import * as url from "./util/url.js";
 import {
   countSharedScope,
+  getDocumentBase,
   getSchemaBasePath,
   getSchemaId,
   getSchemaIdMode,
@@ -40,7 +41,6 @@ interface InventoryEntry {
   targetResourceBase: string;
   targetResourceId: string | undefined;
   rootReference: string | undefined;
-  embeddedTargetPath?: string;
   targetOrigin: TargetOrigin | undefined;
   preserveReference?: boolean;
 }
@@ -65,6 +65,7 @@ interface CrawlContext<S extends object, O extends ParserOptions<S>> {
   inventory: InventoryEntry[];
   resolution: ResolutionContext;
   multipleScopes: boolean;
+  multipleDocuments: boolean;
   direct: Map<ReferenceObject, string> | undefined;
   conflicts: { resources: Set<object>; documents: Set<string> };
   seen: Set<object>;
@@ -86,7 +87,7 @@ function bundle<S extends object = JSONSchema, O extends ParserOptions<S> = Pars
   options: O,
 ) {
   const root = parser.$refs._getRoot();
-  let rootScopeBase = root.dynamicIdScope ? getSchemaBasePath(root.path, parser.schema) : root.path;
+  let rootScopeBase = getDocumentBase(root);
 
   // Build an inventory of all $ref pointers in the JSON Schema
   const inventory: InventoryEntry[] = [];
@@ -103,6 +104,7 @@ function bundle<S extends object = JSONSchema, O extends ParserOptions<S> = Pars
     isExcludedPath,
     inventory,
     multipleScopes: false,
+    multipleDocuments: Object.keys(parser.$refs._$refs).length > 1,
     direct,
     resolution: new ResolutionContext(parser.$refs._limits),
     conflicts: parser.$refs._aliasConflicts(),
@@ -183,7 +185,13 @@ function bundle<S extends object = JSONSchema, O extends ParserOptions<S> = Pars
   embedSharedTargets(parser.schema, inventory, root.legacyIdScope, context.preservedRefs, parser.$refs._limits);
   remap<S, O>(inventory, options, generatedRefs, context.resources, parser.$refs._limits, rootId, rootScopeBase);
 
-  finalizeReferences(parser.schema, context, generatedRefs, rootScopeBase, root.dynamicIdScope, root.legacyIdScope);
+  // An external reference can replace a generic root with a schema that
+  // declares its own base and activates nested resource scopes.
+  const scoped = root.dynamicIdScope || (parser.schema !== root.value && usesDynamicIdScope(parser.schema));
+  if (scoped && !root.dynamicIdScope) {
+    rootScopeBase = getSchemaBasePath(root.path, parser.schema);
+  }
+  finalizeReferences(parser.schema, context, generatedRefs, rootScopeBase, scoped, root.legacyIdScope);
 }
 
 /**
@@ -221,7 +229,7 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
     // Visit each parent's keys once, even in shared or circular graphs. A shared
     // $ref still needs one inventory entry per distinct slot that holds it.
     const visited = context.seen.has(obj);
-    const isRef = $Ref.isAllowed$Ref(obj, options);
+    const isRef = $Ref.isAllowed$Ref(obj, options, $refs, location);
     if (visited && (!isRef || key === null)) {
       return;
     }
@@ -353,8 +361,12 @@ function inventory$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
   } = $refs._resolveTarget(resolutionBase, reference, path, context.resolution.limits);
   const refFile = url.stripHash($refPath);
   const root = $refs._getRoot();
+  // Inlining other documents can bring a second declaration of a plain
+  // name into the root scope. Keep its original pointer in that case.
   const rootReference =
-    refFile === root.path || $refs._aliases[refFile]?.value === root.value ? url.getHash($refPath) : undefined;
+    refFile === root.path || $refs._aliases[refFile]?.value === root.value
+      ? url.getHash(local || context.multipleDocuments ? $refPath : uri)
+      : undefined;
   const pointer = $refs._resolve($refPath, pathFromRoot, options, undefined, true, context.resolution);
   if (pointer === null) {
     return;
@@ -389,9 +401,9 @@ function inventory$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
   } else {
     const file = url.stripHash(pointer.path);
     const alias = $refs._aliases[file];
-    // When IDs collide, a generic JSON root cannot use embedded URI scopes
-    // to distinguish them after serialization. Use physical pointers there.
-    const flattenScopes = !root.dynamicIdScope && context.conflicts.resources.size > 0;
+    // Generic JSON won't activate an imported resource's $id on the next
+    // read. Use physical pointers even for references inside that resource.
+    const flattenScopes = !root.dynamicIdScope;
     const embedded = embeddedResources.has(local ?? pointer.$ref) || (alias && context.isInRoot(pointer.$ref.value));
     const external = pointer.$ref !== root && (flattenScopes || context.conflicts.documents.has(file) || !embedded);
     // Local IDs have physical cache keys. If the ID survives in the bundle,
@@ -399,14 +411,12 @@ function inventory$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
     const keepLocalId =
       local && local.value !== root.value && !external && !context.conflicts.resources.has(local.value);
     const nestedResource = keepLocalId || (Boolean(alias) && pointer.$ref.value !== root.value);
-    const targetResourceId = getSchemaId(pointer.$ref.value, alias ? pointer.$ref.legacyIdScope : undefined);
+    const targetResourceId = getSchemaId(pointer.$ref.value, pointer.$ref.legacyIdScope, Boolean(alias));
     const targetResourceBase = keepLocalId
       ? url.stripHash(uri)
       : alias
         ? pointer.$ref.path
-        : pointer.$ref.dynamicIdScope
-          ? getSchemaBasePath(pointer.$ref.path, pointer.$ref.value, undefined, $refs)
-          : pointer.$ref.path;
+        : getDocumentBase(pointer.$ref);
     const extended = $Ref.isExtended$Ref($ref);
     indirections += pointer.indirections;
 
@@ -574,15 +584,13 @@ function embedSharedTargets(
   }
 
   const relocated = new Map<InventoryEntry, string>();
-  const dynamicIdScope = usesDynamicIdScope(schema);
-  const localResources = new Map<string, PointerIndex<{ hash: string; path: string }>>();
   const definitionsToAdd: InventoryEntry[] = [];
   for (const entries of byTarget.values()) {
     limits.check();
     const preserve = entries.some((entry) => entry.external && entry.preserveReference);
     if (
       (!preserve && entries.length < 2 && !overriddenTargets.has(entries[0].value)) ||
-      entries.some((entry) => entry.external && !entry.extended && !entry.preserveReference)
+      (!preserve && !entries.some((entry) => entry.external && entry.extended))
     ) {
       continue;
     }
@@ -594,8 +602,19 @@ function embedSharedTargets(
     for (const entry of entries) {
       paths.set(entry.pathFromRoot, true);
     }
-    const recursive = entries.some((entry) => paths.ancestor(entry.pathFromRoot));
-    if (!preserve && !recursive && !containsSchemaResource(first.value, legacyIdScope)) {
+    let recursive = false;
+    let hasPlainReference = false;
+    for (const entry of entries) {
+      if (paths.ancestor(entry.pathFromRoot)) {
+        // Inlining a target inside itself would leave a dangling pointer.
+        // Keep this edge as a reference even if it takes fewer hops to reach.
+        entry.preserveReference = true;
+        recursive = true;
+      } else if (entry.external && !entry.extended && !entry.preserveReference) {
+        hasPlainReference = true;
+      }
+    }
+    if (hasPlainReference || (!preserve && !recursive && !containsSchemaResource(first.value, legacyIdScope))) {
       continue;
     }
     const definition = createSharedDefinition(schema, first, legacyIdScope);
@@ -603,13 +622,6 @@ function embedSharedTargets(
     const path = definition.pathFromRoot;
     for (const entry of entries) {
       relocated.set(entry, path);
-      if (!dynamicIdScope) {
-        // Generic JSON has no nested resource scopes on the next read. A
-        // reference authored against this resource needs a document pointer.
-        const hashes = localResources.get(entry.file) ?? new PointerIndex<{ hash: string; path: string }>();
-        hashes.set(entry.hash, { hash: entry.hash, path });
-        localResources.set(entry.file, hashes);
-      }
     }
   }
 
@@ -618,10 +630,6 @@ function embedSharedTargets(
     // file and scope remain the same, but their physical destination has moved.
     for (const entry of inventory) {
       limits.check();
-      const match = !entry.external && localResources.get(entry.file)?.closest(entry.hash);
-      if (match) {
-        entry.embeddedTargetPath = appendPointer(match.path, entry.hash.slice(match.hash.length));
-      }
       for (let origin = entry.targetOrigin; origin; origin = origin.parent) {
         const destination = relocated.get(origin.entry);
         if (destination !== undefined) {
@@ -726,10 +734,6 @@ class PointerIndex<T> {
 
   /** Return the nearest strict ancestor and optionally visit each overridden child. */
   ancestor(path: string, visit?: (ancestor: T, child: string) => void) {
-    return this.closest(path, false, visit);
-  }
-
-  closest(path: string, includeSelf = true, visit?: (ancestor: T, child: string) => void) {
     let node: PointerNode<T> | undefined = this.root;
     let match: T | undefined;
     for (const part of path.split("/")) {
@@ -742,7 +746,7 @@ class PointerIndex<T> {
         break;
       }
     }
-    return includeSelf && node?.value !== undefined ? node.value : match;
+    return match;
   }
 }
 
@@ -869,10 +873,7 @@ function remap<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
   }
   for (const entry of inventory) {
     limits.check();
-    if (entry.embeddedTargetPath !== undefined) {
-      entry.$ref.$ref = entry.embeddedTargetPath;
-      generatedRefs.set(entry.$ref, entry.embeddedTargetPath);
-    } else if (!entry.external) {
+    if (!entry.external) {
       // This $ref already resolves to the main JSON Schema file.
       // When optimizeInternalRefs is false, preserve the original internal ref path
       // instead of rewriting it to the fully resolved hash. References to nested

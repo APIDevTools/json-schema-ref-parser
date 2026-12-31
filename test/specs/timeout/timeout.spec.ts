@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import $RefParser, { TimeoutError } from "../../../lib/index.js";
-import path from "../../utils/path";
+import path from "../../utils/path.js";
 
 describe("Timeouts", () => {
   it("should throw error when timeout is reached", async () => {
@@ -116,7 +116,9 @@ describe("operation deadlines", () => {
             return 10;
           },
         };
-        await expect(new $RefParser()[operation]({}, options)).rejects.toBeInstanceOf(TimeoutError);
+        const result = new $RefParser()[operation]({}, options);
+        await expect(result).rejects.toBeInstanceOf(TimeoutError);
+        await expect(result).rejects.toMatchObject({ code: "ETIMEOUT", message: expect.stringContaining("10ms") });
       } finally {
         vi.useRealTimers();
       }
@@ -126,18 +128,12 @@ describe("operation deadlines", () => {
   it("counts time spent inside the last bundle callback", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
-      const run = $RefParser.bundle(
-        { target: {}, ref: { $ref: "#/target" } },
-        {
-          timeoutMs: 10,
-          bundle: {
-            onBundle() {
-              vi.advanceTimersByTime(11);
-            },
-          },
-        },
-      );
+      const onBundle = vi.fn(() => {
+        vi.advanceTimersByTime(11);
+      });
+      const run = $RefParser.bundle({ target: {}, ref: { $ref: "#/target" } }, { timeoutMs: 10, bundle: { onBundle } });
       await expect(run).rejects.toBeInstanceOf(TimeoutError);
+      expect(onBundle).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
     }

@@ -1,4 +1,5 @@
-import { assert, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import helper from "../../utils/helper.js";
 import $RefParser, { JSONParserErrorGroup, ParserError, ResolverError } from "../../../lib/index.js";
 import path from "../../utils/path.js";
 
@@ -43,11 +44,12 @@ describe.each(["main", "referenced"])("Invalid syntax in a %s file", (location) 
     }
   });
 
-  it.each(cases)("reports invalid $title", async ({ file, options }) => {
-    const result = $RefParser.dereference(input(path.rel(file)), options);
-    await expect(result).rejects.toBeInstanceOf(ParserError);
-    await expect(result).rejects.toThrow("Error parsing ");
-    await expect(result).rejects.toThrow(file);
+  it.each(cases)("reports invalid $title", async ({ file, options, detail }) => {
+    const error = await helper.rejection($RefParser.dereference(input(path.rel(file)), options), ParserError);
+    expect(error.message).toContain("Error parsing ");
+    expect(error.message).toContain(file);
+    expect(error.message).toMatch(detail);
+    expect(path.unixify(error.source ?? "")).toBe(path.unixify(path.abs(file)));
   });
 
   it.each([
@@ -56,10 +58,10 @@ describe.each(["main", "referenced"])("Invalid syntax in a %s file", (location) 
   ])("groups errors for $title with continueOnError", async ({ file, options, detail }) => {
     const parser = new $RefParser();
     const source = file === missing ? missing : path.rel(file);
-    const error = await parser
-      .dereference(input(source), { ...options, continueOnError: true })
-      .catch((err: unknown) => err);
-    assert.instanceOf(error, JSONParserErrorGroup);
+    const error = await helper.rejection(
+      parser.dereference(input(source), { ...options, continueOnError: true }),
+      JSONParserErrorGroup,
+    );
     expect(error.files).toBe(parser);
     expect(error.errors).toHaveLength(1);
     const [issue] = error.errors;
@@ -70,12 +72,13 @@ describe.each(["main", "referenced"])("Invalid syntax in a %s file", (location) 
       const message = error.message.replaceAll("\\", "/");
       if (file === missing) {
         expect(message).toMatch(/^1 error occurred while reading '.*this file does not exist'$/);
-        expect(issue.source).toMatch(/this file does not exist$|^http:\/\/localhost/);
+        expect(path.unixify(issue.source ?? "")).toBe(path.unixify(path.abs(missing)));
       } else {
         expect(message).toBe(`1 error occurred while reading '${path.abs(file)}'`);
-        expect(issue.source?.endsWith(file)).toBe(true);
+        expect(path.unixify(issue.source ?? "")).toBe(path.unixify(path.abs(file)));
       }
     } else {
+      expect(path.unixify(issue.source ?? "")).toBe(path.unixify(path.cwd()));
       expect(error.files.$refs._root$Ref?.value).toEqual({ foo: null });
     }
   });
