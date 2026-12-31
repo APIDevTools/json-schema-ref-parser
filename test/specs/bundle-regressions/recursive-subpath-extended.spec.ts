@@ -1,5 +1,6 @@
 import { assert, describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
+import { resolverFor } from "../../utils/helper.js";
 import { isObject } from "../../../lib/util/reference-location.js";
 
 const rootUrl = "mem://schemas/root.json";
@@ -18,23 +19,6 @@ interface NestedChildArray {
       next: { properties: { children: NestedChildArray } };
       payload: { type: string; minLength: number };
     };
-  };
-}
-
-function resolverFor(documents: Record<string, unknown>) {
-  return {
-    file: false as const,
-    http: false as const,
-    mem: {
-      canRead: /^mem:/,
-      read(file: { url: string }) {
-        const document = documents[file.url];
-        if (document === undefined) {
-          throw new Error(`Unexpected memory URL: ${file.url}`);
-        }
-        return JSON.stringify(document);
-      },
-    },
   };
 }
 

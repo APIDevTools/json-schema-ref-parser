@@ -1,4 +1,4 @@
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
@@ -6,22 +6,22 @@ import parsedSchema from "./parsed.js";
 import dereferencedSchema from "./dereferenced.js";
 import bundledSchema from "./bundled.js";
 
-import { expect } from "vitest";
+const file = "test/specs/deep/deep.yaml";
 
 describe("Schema with deeply-nested $refs", () => {
   it("should parse successfully", async () => {
     const parser = new $RefParser();
-    const schema = await parser.parse(path.rel("test/specs/deep/deep.yaml"));
+    const schema = await parser.parse(path.rel(file));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(parsedSchema.schema);
-    expect(parser.$refs.paths()).to.deep.equal([path.abs("test/specs/deep/deep.yaml")]);
+    expect(parser.$refs.paths()).to.deep.equal([path.abs(file)]);
   });
 
   it(
     "should resolve successfully",
     helper.testResolve(
-      path.rel("test/specs/deep/deep.yaml"),
-      path.abs("test/specs/deep/deep.yaml"),
+      path.rel(file),
+      path.abs(file),
       parsedSchema.schema,
       path.abs("test/specs/deep/definitions/name.yaml"),
       parsedSchema.name,
@@ -32,25 +32,20 @@ describe("Schema with deeply-nested $refs", () => {
 
   it("should dereference successfully", async () => {
     const parser = new $RefParser<typeof dereferencedSchema>();
-    const schema = await parser.dereference(path.rel("test/specs/deep/deep.yaml"));
+    const schema = await parser.dereference(path.rel(file));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(dereferencedSchema);
-    // Reference equality
-    expect(schema.properties.name.type)
-      .to.equal(schema.properties["level 1"].properties.name.type)
-      .to.equal(schema.properties["level 1"].properties["level 2"].properties.name.type)
-      .to.equal(schema.properties["level 1"].properties["level 2"].properties["level 3"].properties.name.type)
-      .to.equal(
-        schema.properties["level 1"].properties["level 2"].properties["level 3"].properties["level 4"].properties.name
-          .type,
-      );
-    // The "circular" flag should NOT be set
+    let level = schema;
+    for (let depth = 1; depth < 30; depth++) {
+      level = level.properties[`level ${depth}`];
+      expect(level.properties.name.type).toBe(schema.properties.name.type);
+    }
     expect(parser.$refs.circular).to.equal(false);
   });
 
   it("should bundle successfully", async () => {
     const parser = new $RefParser();
-    const schema = await parser.bundle(path.rel("test/specs/deep/deep.yaml"));
+    const schema = await parser.bundle(path.rel(file));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(bundledSchema);
   });

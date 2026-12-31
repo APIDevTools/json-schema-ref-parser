@@ -1,13 +1,7 @@
-# Git attributes
-# https://git-scm.com/docs/gitattributes
-# https://git-scm.com/book/en/v2/Customizing-Git-Git-Attributes
-
-# Normalize line endings for all files that git determines to be text.
-# https://git-scm.com/docs/gitattributes#gitattributes-Settostringvalueauto
 * text=auto
 
-# Normalize line endings to LF on checkin, and do NOT convert to CRLF when checking-out on Windows.
-# https://git-scm.com/docs/gitattributes#gitattributes-Settostringvaluelf
+# Keep text fixtures and sources consistent on Windows.
+*.mjs text eol=lf
 *.txt text eol=lf
 *.html text eol=lf
 *.md text eol=lf

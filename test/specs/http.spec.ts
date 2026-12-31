@@ -1,133 +1,59 @@
 /// <reference lib="dom" />
-import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import $RefParser from "../../lib/index.js";
 
-const isWindows = /^win/.test(globalThis.process ? globalThis.process.platform : "");
 const isBrowser = typeof window !== "undefined";
 describe("HTTP options", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  describe.skip("http.headers", () => {
-    it("should override default HTTP headers", async () => {
-      if (isWindows || isBrowser) {
-        return;
-      }
-
-      const parser = new $RefParser<{ headers: Record<string, string> }>();
-
-      const schema = await parser.parse("https://httpbin.org/headers", {
-        resolve: {
-          http: {
-            headers: {
-              accept: "application/json",
-            },
-          },
-        },
-      });
-
-      expect(schema.headers).to.have.property("Accept", "application/json");
+  it.each([
+    ["Accept", "application/json"],
+    ["My-Custom-Header", "hello, world"],
+  ])("passes the %s header to fetch", async (name, value) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ type: "string" }));
+    await $RefParser.parse("https://example.com/schema.json", {
+      resolve: { http: { safeUrlResolver: false, headers: { [name]: value } } },
     });
 
-    // Old versions of IE don't allow setting custom headers
-    it("should set custom HTTP headers", async () => {
-      if (isWindows) {
-        return;
-      }
-
-      const parser = new $RefParser<{ headers: Record<string, string> }>();
-
-      const schema = await parser.parse("https://httpbin.org/headers", {
-        resolve: {
-          http: {
-            headers: {
-              "my-custom-header": "hello, world",
-            },
-          },
-        },
-      });
-
-      expect(schema.headers).to.have.property("My-Custom-Header", "hello, world");
-    });
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get(name)).toBe(value);
   });
 
-  // 2020-07-08 - The HTTPBin redirect endpoints are suddenly returning 404 errors. Not sure why 🤷‍♂️
-  // TODO: Re-enable these tests once HTTPBin is working again
-  describe.skip("http.redirect", { timeout: 30_000 }, () => {
-    it("should follow 5 redirects by default", async () => {
-      const parser = new $RefParser<{ url: string }>();
-
-      const schema = await parser.parse("https://httpbin.org/redirect/5");
-      expect(schema.url).to.equal("https://httpbin.org/get");
-    });
-
-    it("should not follow 6 redirects by default", async () => {
-      try {
-        const parser = new $RefParser<{ url: string }>();
-        const schema = await parser.parse("https://httpbin.org/redirect/6");
-
-        if (typeof window === "undefined") {
-          throw new Error("All 6 redirects were followed. That should NOT have happened!");
-        } else {
-          // Some web browsers will automatically follow redirects.
-          // Nothing we can do about that.
-          expect(schema.url).to.equal("https://httpbin.org/get");
-        }
-      } catch (err) {
-        assert.instanceOf(err, Error);
-        expect(err.message).to.contain("Error downloading https://httpbin.org/redirect/6");
-        if (typeof window === "undefined") {
-          expect(err.message).to.equal(
-            "Error downloading https://httpbin.org/redirect/6. \n" +
-              "Too many redirects: \n" +
-              "  https://httpbin.org/redirect/6 \n" +
-              "  https://httpbin.org/relative-redirect/5 \n" +
-              "  https://httpbin.org/relative-redirect/4 \n" +
-              "  https://httpbin.org/relative-redirect/3 \n" +
-              "  https://httpbin.org/relative-redirect/2 \n" +
-              "  https://httpbin.org/relative-redirect/1",
-          );
-        }
+  describe("http.redirects", () => {
+    function mockRedirects(count: number) {
+      const fetchMock = vi.spyOn(globalThis, "fetch");
+      for (let i = 1; i <= count; i++) {
+        fetchMock.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: `/${i}.json` } }));
       }
-    });
+      return fetchMock.mockResolvedValue(Response.json({ type: "string" }));
+    }
 
-    it("should follow 10 redirects if http.redirects = 10", async () => {
-      const parser = new $RefParser<{ url: string }>();
-
-      const schema = await parser.parse("https://httpbin.org/redirect/10", {
-        resolve: { http: { redirects: 10 } },
+    it.each([
+      [5, {}],
+      [10, { redirects: 10 }],
+    ] as const)("follows %i redirects up to the limit", async (count, options) => {
+      const fetchMock = mockRedirects(count);
+      const schema = await $RefParser.parse("https://example.com/start.json", {
+        resolve: { http: { safeUrlResolver: false, ...options } },
       });
 
-      expect(schema.url).to.equal("https://httpbin.org/get");
+      expect(schema).toEqual({ type: "string" });
+      expect(fetchMock).toHaveBeenCalledTimes(count + 1);
+      expect(String(fetchMock.mock.calls.at(-1)?.[0])).toBe(`https://example.com/${count}.json`);
     });
 
-    it("should not follow any redirects if http.redirects = 0", async () => {
-      try {
-        const parser = new $RefParser<{ url: string }>();
-
-        const schema = await parser.parse("https://httpbin.org/redirect/1", {
-          resolve: { http: { redirects: 0 } },
-        });
-
-        if (typeof window === "undefined") {
-          throw new Error("The redirect was followed. That should NOT have happened!");
-        } else {
-          // Some web browsers will automatically follow redirects.
-          // Nothing we can do about that.
-          expect(schema.url).to.equal("https://httpbin.org/get");
-        }
-      } catch (err) {
-        assert.instanceOf(err, Error);
-        expect(err.message).to.contain("Error downloading https://httpbin.org/redirect/1");
-        if (typeof window === "undefined") {
-          expect(err.message).to.equal(
-            "Error downloading https://httpbin.org/redirect/1. \n" +
-              "Too many redirects: \n" +
-              "  https://httpbin.org/redirect/1",
-          );
-        }
-      }
+    it.each([
+      [6, {}],
+      [1, { redirects: 0 }],
+    ] as const)("stops before following redirect %i over the limit", async (count, options) => {
+      const fetchMock = mockRedirects(count);
+      await expect(
+        $RefParser.parse("https://example.com/start.json", {
+          resolve: { http: { safeUrlResolver: false, ...options } },
+        }),
+      ).rejects.toThrow("Too many redirects");
+      expect(fetchMock).toHaveBeenCalledTimes(count);
     });
   });
 

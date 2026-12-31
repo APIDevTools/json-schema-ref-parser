@@ -23,79 +23,56 @@
 - [`paths()` method](refs.md#pathstypes)
 - [`values()` method](refs.md#valuestypes)
 - [`exists()` method](refs.md#existsref)
-- [`get()` method](refs.md#getref-options)
-- [`set()` method](refs.md#setref-value-options)
+- [`get()` method](refs.md#getref)
+- [`set()` method](refs.md#setref-value)
 
 #### [The `Options` object](options.md)
 
 ### Class methods vs. Instance methods
 
-All of JSON Schema $Ref Parser's methods are available as static (class) methods, and as instance methods.  The static methods simply create a new [`$RefParser`](ref-parser.md) instance and then call the corresponding instance method. Thus, the following line...
+Static methods create a parser for each call. Use an instance to inspect both the result and the documents it loaded.
 
 ```javascript
-$RefParser.bundle("my-schema.json");
+import $RefParser from "@apidevtools/json-schema-ref-parser";
+
+const schema = await $RefParser.bundle("my-schema.json");
+
+const parser = new $RefParser();
+const bundled = await parser.bundle("my-schema.json");
+console.log(bundled === parser.schema); // true
+console.log(parser.$refs.paths());
 ```
-
-... is the same as this:
-
-```javascript
-let parser = new $RefParser();
-parser.bundle("my-schema.json");
-```
-
-The difference is that in the second example you now have a reference to `parser`, which means you can access the results ([`parser.schema`](ref-parser.md#schema) and [`parser.$refs`](ref-parser.md#refs)) anytime you want, rather than just in the callback function.
 
 ### Callbacks vs. Promises
 
-Many people prefer [Promise syntax](http://javascriptplayground.com/blog/2015/02/promises/) or `async`/`await` instead of callbacks. JSON Schema $Ref Parser allows you to use whichever one you prefer.
-
-If you pass a callback function to any method, then the method will call the callback using the Node.js error-first convention. If you do _not_ pass a callback function, then the method will return a Promise.
-
-The following two examples are equivalent:
+Each operation returns its result through a promise or a Node.js error-first callback.
+Use one of these forms for a given call.
 
 ```javascript
-// Callback syntax
-$RefParser.dereference(mySchema, (err, api) => {
-  if (err) {
-    // Error
-  } else {
-    // Success
+const schema = await $RefParser.dereference(mySchema);
+
+$RefParser.dereference(mySchema, (error, value) => {
+  if (error) {
+    console.error(error);
+    return;
   }
+  console.log(value);
 });
-```
-
-```javascript
-try {
-  // async/await syntax
-  let api = await $RefParser.dereference(mySchema);
-
-  // Success
-} catch (err) {
-  // Error
-}
 ```
 
 ### Circular $Refs
 
-JSON Schema files can contain [circular $ref pointers](https://gist.github.com/JamesMessinger/d18278935fc73e3a0ee1), and JSON Schema $Ref Parser fully supports them. Circular references can be resolved and dereferenced just like any other reference. However, if you intend to serialize the dereferenced schema as JSON, then you should be aware that [`JSON.stringify`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON/stringify) does not support circular references by default, so you will need to [use a custom replacer function](https://stackoverflow.com/questions/11616630/json-stringify-avoid-typeerror-converting-circular-structure-to-json).
-
-You can disable circular references by setting the [`dereference.circular`](options.md) option to `false`. Then, if a circular reference is found, a `ReferenceError` will be thrown.
-
-Or you can choose to just ignore circular references altogether by setting the [`dereference.circular`](options.md) option to `"ignore"`. In this case, all non-circular references will still be dereferenced as normal, but any circular references will remain in the schema.
-
-Another option is to use the [`bundle`](ref-parser.md#bundleschema-options-callback) method rather than the [`dereference`](ref-parser.md#dereferenceschema-options-callback) method. Bundling does _not_ result in circular references, because it simply converts _external_ `$ref` pointers to _internal_ ones.
+A recursive schema can produce a circular JavaScript object after dereferencing.
 
 ```javascript
-"person": {
-    "properties": {
-        "name": {
-          "type": "string"
-        },
-        "spouse": {
-          "type": {
-            "$ref": "#/person"        // circular reference
-          }
-        }
-    }
-}
+const person = { type: "object", properties: { spouse: { $ref: "#" } } };
+const parser = new $RefParser();
+const schema = await parser.dereference(person);
+console.log(schema.properties.spouse === schema); // true
+console.log(parser.$refs.circular); // true
 ```
+
+`JSON.stringify()` throws on circular objects. To serialize a recursive schema, use
+[`bundle()`](ref-parser.md#bundleschema-options-callback) to retain pointers.
+Alternatively, set [`dereference.circular`](options.md#dereference-options) to `"ignore"` to leave circular
+pointers in place or `false` to throw a `ReferenceError` when the parser encounters one.

@@ -1,28 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { JSONSchema7 } from "json-schema";
 import $RefParser from "../../../lib/index.js";
+import { resolverFor } from "../../utils/helper.js";
 
 const root = "mem://schemas/start/root.json";
 const relocated = "mem://offline/bundle.json";
 
 interface WithProperties<K extends string> {
   properties: Record<K, JSONSchema7>;
-}
-
-function resolver(documents: Record<string, unknown>) {
-  return {
-    file: false as const,
-    http: false as const,
-    mem: {
-      canRead: /^mem:/,
-      read({ url }: { url: string }) {
-        if (!Object.hasOwn(documents, url)) {
-          throw new Error(`Unexpected document ${url}`);
-        }
-        return JSON.stringify(documents[url]);
-      },
-    },
-  };
 }
 
 describe("references in the sibling properties of extended references", () => {
@@ -32,7 +17,7 @@ describe("references in the sibling properties of extended references", () => {
         a: { $ref: "../wrapper/record.json", description: "only on a" },
         original: { $ref: "../wrapper/record.json" },
       };
-      const resolve = resolver({
+      const resolve = resolverFor({
         "mem://schemas/wrapper/record.json": {
           $ref: "../base/record.json",
           properties: { authored: { $ref: "child.json" } },
@@ -46,7 +31,7 @@ describe("references in the sibling properties of extended references", () => {
         a: WithProperties<"authored" | "inherited"> & { description: string };
         original: WithProperties<"authored" | "inherited">;
       }>(relocated, JSON.parse(JSON.stringify(bundled)), {
-        resolve: resolver({}),
+        resolve: resolverFor({}),
       });
       const properties = { authored: { const: "wrapper" }, inherited: { const: "base" } };
       expect(restored.a).toEqual({ description: "only on a", properties });
@@ -73,7 +58,7 @@ describe("references in the sibling properties of extended references", () => {
         rootResource,
       },
     };
-    const resolve = resolver({
+    const resolve = resolverFor({
       [id]: { $id: id, properties: { inherited: { $ref: "child.json" } } },
       "mem://schemas/shared/child.json": { const: "target" },
       "mem://schemas/start/child.json": { const: "caller" },
@@ -90,7 +75,7 @@ describe("references in the sibling properties of extended references", () => {
         B: WithProperties<"inherited">;
       };
     }>(relocated, JSON.parse(JSON.stringify(bundled)), {
-      resolve: resolver({}),
+      resolve: resolverFor({}),
       resolveExcludedPathMatcher: skip,
       dereference: { excludedPathMatcher: skip },
     });
@@ -111,7 +96,7 @@ describe("references in the sibling properties of extended references", () => {
         properties: { authored: { $ref: "z.json", items: { $ref: "z-item.json" } } },
       },
     };
-    const resolve = resolver({
+    const resolve = resolverFor({
       "mem://schemas/base/record.json": { properties: { inherited: { $ref: "z.json" } } },
       "mem://schemas/base/z.json": { const: "base" },
       "mem://schemas/start/z.json": { type: "array" },
@@ -122,7 +107,7 @@ describe("references in the sibling properties of extended references", () => {
       relocated,
       JSON.parse(JSON.stringify(bundled)),
       {
-        resolve: resolver({}),
+        resolve: resolverFor({}),
       },
     );
     expect(restored.selected.properties).toEqual({
@@ -138,7 +123,7 @@ describe("references in the sibling properties of extended references", () => {
         selected: { $ref: base, properties: { value: { $ref: "new.json", title: "override" } } },
         ...(keepOriginal && { original: { $ref: base } }),
       };
-      const resolve = resolver({
+      const resolve = resolverFor({
         "mem://schemas/base/record.json": { properties: { value: { $ref: "old.json", minimum: 0 } } },
         "mem://schemas/base/old.json": { type: "integer", description: "only in the old schema" },
         "mem://schemas/start/new.json": { type: "number" },
@@ -148,7 +133,7 @@ describe("references in the sibling properties of extended references", () => {
         selected: WithProperties<"value">;
         original?: WithProperties<"value">;
       }>(relocated, JSON.parse(JSON.stringify(bundled)), {
-        resolve: resolver({}),
+        resolve: resolverFor({}),
       });
       expect(restored.selected.properties.value).toEqual({ type: "number", title: "override", minimum: 0 });
       if (keepOriginal) {

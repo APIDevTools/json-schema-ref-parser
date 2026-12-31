@@ -5,21 +5,8 @@ import type * as Http from "node:http";
 import type * as Https from "node:https";
 import type { LookupFunction } from "node:net";
 import type * as NodeStream from "node:stream";
-import type * as StreamPromises from "node:stream/promises";
 import type * as Zlib from "node:zlib";
-
-interface NodeModules {
-  "node:http": typeof Http;
-  "node:https": typeof Https;
-  "node:stream": typeof NodeStream;
-  "node:stream/promises": typeof StreamPromises;
-  "node:zlib": typeof Zlib;
-}
-
-// A variable import keeps Node-only dependencies out of browser module graphs.
-function importNodeModule<K extends keyof NodeModules>(name: K): Promise<NodeModules[K]> {
-  return import(name);
-}
+import { importNodeModule } from "../util/node.js";
 
 const DEFAULT_MAX_CONTENT_LENGTH = 50 * 1024 * 1024;
 const MAX_CONTENT_ENCODINGS = 5;
@@ -43,89 +30,33 @@ interface BuiltInHTTPResolver extends HTTPResolverOptions {
 }
 
 const httpResolver: BuiltInHTTPResolver = {
-  /**
-   * The order that this resolver will run, in relation to other resolvers.
-   */
   order: 200,
-
-  /**
-   * HTTP headers to send when downloading files.
-   *
-   * @example:
-   * {
-   *   "User-Agent": "JSON Schema $Ref Parser",
-   *   Accept: "application/json"
-   * }
-   */
   headers: null,
-
-  /**
-   * HTTP request timeout (in milliseconds).
-   */
-  timeout: 60_000, // 60 seconds
-
-  /**
-   * The maximum number of HTTP redirects to follow.
-   * To disable automatic following of redirects, set this to zero.
-   */
+  timeout: 60_000,
   redirects: 5,
-
-  /**
-   * The `withCredentials` option of XMLHttpRequest.
-   * Set this to `true` if you're downloading files from a CORS-enabled server that requires authentication
-   */
   withCredentials: false,
-
-  /**
-   * Set this to `false` if you want to allow unsafe URLs (e.g., `127.0.0.1`, localhost, and other internal URLs).
-   */
   safeUrlResolver: true,
-
-  /**
-   * The maximum size of a downloaded file (in bytes), including its decompressed contents.
-   */
   maxContentLength: DEFAULT_MAX_CONTENT_LENGTH,
 
-  /**
-   * Determines whether this resolver can read a given file reference.
-   * Resolvers that return true will be tried in order, until one successfully resolves the file.
-   * Resolvers that return false will not be given a chance to resolve the file.
-   */
-  canRead(file: FileInfo) {
+  canRead(file) {
     return url.isHttp(file.url) && (!this.safeUrlResolver || !url.isUnsafeUrl(file.url));
   },
 
-  /**
-   * Reads the given URL and returns its raw contents as a Buffer.
-   */
-  read(file: FileInfo) {
-    const u = url.parse(file.url);
-
-    if (typeof window !== "undefined" && !u.protocol) {
-      // Use the protocol of the current page
-      u.protocol = url.parse(location.href).protocol;
-    }
-
-    return download(u, this);
+  read(file) {
+    return download(url.parse(file.url), this);
   },
 };
 
 export default httpResolver;
 
-/**
- * Downloads the given file.
- * @returns
- * The promise resolves with the raw downloaded data, or rejects if there is an HTTP error.
- */
 async function download<S extends object = JSONSchema>(
-  u: URL | string,
+  u: URL,
   httpOptions: HTTPResolverOptions<S>,
-  _redirects?: string[],
+  redirects: string[] = [],
 ): Promise<Buffer> {
-  u = url.parse(u);
-  const redirects = _redirects || [];
   redirects.push(u.href);
-  let pendingResponse: PendingResponse | undefined;
+  let res: HttpResponse | undefined;
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
 
   try {
     let resolvedAddresses: url.ResolvedUrlAddress[] | undefined;
@@ -137,29 +68,42 @@ async function download<S extends object = JSONSchema>(
       resolvedAddresses = safety.addresses;
     }
 
-    pendingResponse = await get(u, httpOptions, resolvedAddresses);
-    const res = pendingResponse.response;
-    if (res.status >= 400) {
-      throw Object.assign(new Error(`HTTP ERROR ${res.status}`), { status: res.status });
-    } else if (res.status >= 300) {
-      if (httpOptions.redirects !== undefined && redirects.length > httpOptions.redirects) {
-        const message = `Error downloading ${redirects[0]}. \nToo many redirects: \n  ${redirects.join(" \n  ")}`;
-        throw new ResolverError(Object.assign(new Error(message), { status: res.status }));
-      } else {
-        const location = res.getHeader("location");
+    // Each redirect has its own timeout, active through the entire body read.
+    const controller =
+      httpOptions.timeout && typeof AbortController !== "undefined" ? new AbortController() : undefined;
+    if (controller) {
+      timeoutId = setTimeout(() => controller.abort(), httpOptions.timeout);
+    }
+    res = resolvedAddresses?.length
+      ? await pinnedGet(u, httpOptions, resolvedAddresses, controller?.signal)
+      : fromFetchResponse(
+          await fetch(u, {
+            method: "GET",
+            headers: httpOptions.headers ?? {},
+            credentials: httpOptions.withCredentials ? "include" : "same-origin",
+            redirect: "manual",
+            signal: controller?.signal ?? null,
+          }),
+        );
 
-        if (!location) {
-          throw Object.assign(new Error(`HTTP ${res.status} redirect with no location header`), { status: res.status });
-        }
-
-        const redirectTo = url.resolve(u.href, location);
-        const redirectOptions =
-          url.parse(redirectTo).origin === u.origin ? httpOptions : withoutSensitiveHeaders(httpOptions);
-        return download(redirectTo, redirectOptions, redirects);
-      }
-    } else {
+    const { status } = res;
+    if (status < 300) {
       return await res.readBody(httpOptions.maxContentLength ?? DEFAULT_MAX_CONTENT_LENGTH);
     }
+    if (status >= 400) {
+      throw Object.assign(new Error(`HTTP ERROR ${status}`), { status });
+    }
+    if (httpOptions.redirects !== undefined && redirects.length > httpOptions.redirects) {
+      const message = `Error downloading ${redirects[0]}. \nToo many redirects: \n  ${redirects.join(" \n  ")}`;
+      throw new ResolverError(Object.assign(new Error(message), { status }));
+    }
+    const location = res.getHeader("location");
+    if (!location) {
+      throw Object.assign(new Error(`HTTP ${status} redirect with no location header`), { status });
+    }
+    const redirectTo = url.parse(url.resolve(u.href, location));
+    const redirectOptions = redirectTo.origin === u.origin ? httpOptions : withoutSensitiveHeaders(httpOptions);
+    return download(redirectTo, redirectOptions, redirects);
   } catch (err: unknown) {
     const cause = err instanceof Error ? err : new Error(String(err));
     const wrappedError = new Error(`Error downloading ${u.href}: ${cause.message}`, { cause });
@@ -170,8 +114,10 @@ async function download<S extends object = JSONSchema>(
 
     throw new ResolverError(wrappedError, u.href);
   } finally {
-    pendingResponse?.cancelTimeout();
-    await pendingResponse?.response.discard();
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId);
+    }
+    await res?.discard();
   }
 }
 
@@ -180,58 +126,6 @@ interface HttpResponse {
   getHeader(name: string): string | null;
   readBody(maxContentLength: number): Promise<Buffer>;
   discard(): Promise<void>;
-}
-
-interface PendingResponse {
-  response: HttpResponse;
-  cancelTimeout(): void;
-}
-
-/**
- * Sends an HTTP GET request.
- * The promise resolves with the HTTP response and a timeout cleanup
- * function. The caller keeps the timeout active until it has consumed the
- * response body.
- */
-async function get<S extends object = JSONSchema>(
-  u: URL,
-  httpOptions: HTTPResolverOptions<S>,
-  resolvedAddresses?: readonly url.ResolvedUrlAddress[],
-): Promise<PendingResponse> {
-  let controller: AbortController | undefined;
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  if (httpOptions.timeout && typeof AbortController !== "undefined") {
-    const abortController = new AbortController();
-    controller = abortController;
-    timeoutId = setTimeout(() => abortController.abort(), httpOptions.timeout);
-  }
-
-  const cancelTimeout = () => {
-    if (timeoutId !== undefined) {
-      clearTimeout(timeoutId);
-      timeoutId = undefined;
-    }
-  };
-
-  try {
-    const response =
-      resolvedAddresses && resolvedAddresses.length > 0
-        ? await pinnedGet(u, httpOptions, resolvedAddresses, controller?.signal)
-        : fromFetchResponse(
-            await fetch(u, {
-              method: "GET",
-              headers: httpOptions.headers || {},
-              credentials: httpOptions.withCredentials ? "include" : "same-origin",
-              redirect: "manual",
-              signal: controller ? controller.signal : null,
-            }),
-          );
-
-    return { response, cancelTimeout };
-  } catch (error) {
-    cancelTimeout();
-    throw error;
-  }
 }
 
 function fromFetchResponse(response: Response): HttpResponse {
@@ -247,6 +141,33 @@ function fromFetchResponse(response: Response): HttpResponse {
   };
 }
 
+/** Keep one growing buffer so retained memory is bounded by the response size. */
+class ResponseBuffer {
+  private data = Buffer.alloc(0);
+  private used = 0;
+
+  constructor(private readonly limit: number) {}
+
+  append(chunk: Uint8Array) {
+    const end = this.used + chunk.byteLength;
+    if (end > this.limit) {
+      throw contentTooLargeError(this.limit);
+    }
+    if (end > this.data.length) {
+      const capacity = Math.min(this.limit, Math.max(end, this.data.length * 2));
+      const next = Buffer.alloc(capacity);
+      next.set(this.data.subarray(0, this.used));
+      this.data = next;
+    }
+    this.data.set(chunk, this.used);
+    this.used = end;
+  }
+
+  finish() {
+    return this.data.subarray(0, this.used);
+  }
+}
+
 async function readFetchBody(response: Response, maxContentLength: number): Promise<Buffer> {
   assertContentLengthWithin(response.headers.get("content-length"), maxContentLength);
   if (!response.body) {
@@ -254,19 +175,18 @@ async function readFetchBody(response: Response, maxContentLength: number): Prom
   }
 
   const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let received = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      return Buffer.concat(chunks, received);
+  const body = new ResponseBuffer(maxContentLength);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        return body.finish();
+      }
+      body.append(value);
     }
-    received += value.byteLength;
-    if (received > maxContentLength) {
-      await reader.cancel().catch(() => undefined);
-      throw contentTooLargeError(maxContentLength);
-    }
-    chunks.push(value);
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
   }
 }
 
@@ -290,10 +210,8 @@ async function pinnedGet<S extends object>(
     lookup: createPinnedLookup(u.hostname, resolvedAddresses),
     agent: false,
     autoSelectFamily: true,
+    ...(signal && { signal }),
   };
-  if (signal) {
-    requestOptions.signal = signal;
-  }
 
   const res = await new Promise<Http.IncomingMessage>((resolve, reject) => {
     let receivedResponse = false;
@@ -388,7 +306,7 @@ async function readIncomingBody(
       },
     });
   };
-  const transforms: NodeStream.Duplex[] = [limitSize()];
+  const transforms: NodeStream.Duplex[] = [];
   for (const coding of codings.reverse()) {
     const decoder =
       coding === "gzip" || coding === "x-gzip"
@@ -398,16 +316,19 @@ async function readIncomingBody(
           : coding === "br"
             ? zlib.createBrotliDecompress()
             : zlib.createZstdDecompress();
-    // Bound every decoding stage, including intermediate representations in stacked encodings.
-    transforms.push(decoder, limitSize());
+    // Bound the input to each decoder. The collector limits the final decoded body.
+    transforms.push(limitSize(), decoder);
   }
 
-  const chunks: Buffer[] = [];
-  let received = 0;
+  const body = new ResponseBuffer(maxContentLength);
   const collector = new Writable({
     write(chunk: Buffer, _encoding, callback) {
-      chunks.push(chunk);
-      received += chunk.length;
+      try {
+        body.append(chunk);
+      } catch (error) {
+        callback(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
       callback();
     },
   });
@@ -420,7 +341,7 @@ async function readIncomingBody(
     }
     throw error;
   }
-  return Buffer.concat(chunks, received);
+  return body.finish();
 }
 
 /** Some HTTP servers label raw DEFLATE streams as deflate, without the zlib wrapper. */

@@ -1,2 +1,1 @@
-const isWindowsConst = /^win/.test(globalThis.process ? globalThis.process.platform : "");
-export const isWindows = () => isWindowsConst;
+export const isWindows = () => globalThis.process?.platform === "win32";

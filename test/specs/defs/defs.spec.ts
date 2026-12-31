@@ -1,5 +1,4 @@
-import { describe, it } from "vitest";
-import { expect } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import schemaA from "./schemaA.json";
 import schemaB from "./schemaB.json";
@@ -8,10 +7,9 @@ describe("Defs", () => {
   it("definitions and $defs should both work", async () => {
     const parser = new $RefParser();
 
-    const resultA = await parser.dereference(schemaA, { mutateInputSchema: false });
-    await expect(resultA).toMatchFileSnapshot("dereferencedA.json");
-
-    const resultB = await parser.dereference(schemaB, { mutateInputSchema: false });
-    await expect(resultB).toMatchFileSnapshot("dereferencedB.json");
+    for (const [name, schema] of Object.entries({ A: schemaA, B: schemaB })) {
+      const result = await parser.dereference(schema, { mutateInputSchema: false });
+      await expect(JSON.stringify(result, null, 2)).toMatchFileSnapshot(`dereferenced${name}.json`);
+    }
   });
 });

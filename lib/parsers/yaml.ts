@@ -1,3 +1,4 @@
+import { decodeBuffer } from "../util/object.js";
 import { ParserError, getErrorMessage } from "../util/errors.js";
 import { binaryTag, CORE_SCHEMA, load, loadAll, mergeTag, omapTag, pairsTag, setTag, timestampTag } from "js-yaml";
 import type { FileInfo, Plugin } from "../types/index.js";
@@ -8,62 +9,30 @@ import type { FileInfo, Plugin } from "../types/index.js";
 const legacyDefaultSchema = CORE_SCHEMA.withTags(timestampTag, mergeTag, binaryTag, omapTag, pairsTag, setTag);
 
 export default {
-  /**
-   * The order that this parser will run, in relation to other parsers.
-   */
   order: 200,
-
-  /**
-   * Whether to allow "empty" files. This includes zero-byte files, as well as empty JSON objects.
-   */
   allowEmpty: true,
-
-  /**
-   * Determines whether this parser can parse a given file reference.
-   * Parsers that match will be tried, in order, until one successfully parses the file.
-   * Parsers that don't match will be skipped, UNLESS none of the parsers match, in which case
-   * every parser will be tried.
-   */
   canParse: [".yaml", ".yml", ".json"], // JSON is valid YAML
 
-  /**
-   * Parses the given file as YAML
-   *
-   * @param file           - An object containing information about the referenced file
-   * @param file.url       - The full URL of the referenced file
-   * @param file.extension - The lowercased file extension (e.g. ".txt", ".html", etc.)
-   * @param file.data      - The file contents. This will be whatever data type was returned by the resolver
-   * @returns
-   */
   async parse(file: FileInfo) {
-    let data = file.data;
-    if (Buffer.isBuffer(data)) {
-      data = data.toString();
-    }
-
-    if (typeof data === "string") {
-      try {
-        return load(data, { schema: CORE_SCHEMA });
-      } catch {
-        try {
-          // Fall back to js-yaml v4's extended default schema.
-          return load(data, { schema: legacyDefaultSchema });
-        } catch (e) {
-          // js-yaml v5 throws for empty streams, whereas v4 returned undefined.
-          // Preserve the parser's allowEmpty behavior for blank/comment-only files.
-          try {
-            if (loadAll(data, { schema: CORE_SCHEMA }).length === 0) {
-              return undefined;
-            }
-          } catch {
-            // Preserve the more useful fallback parser error below.
-          }
-          throw new ParserError(getErrorMessage(e) || "Parser Error", file.url);
-        }
-      }
-    } else {
-      // data is already a JavaScript value (object, array, number, null, NaN, etc.)
+    const data = decodeBuffer(file.data);
+    if (typeof data !== "string") {
       return data;
+    }
+    try {
+      // Blank and comment-only streams contain no documents. Keep the v4
+      // result (undefined) so allowEmpty controls how those files are handled.
+      const documents = loadAll(data, { schema: CORE_SCHEMA });
+      if (documents.length <= 1) {
+        return documents[0];
+      }
+    } catch {
+      // Retry with the extended tags below.
+    }
+    try {
+      // load enforces a single document and preserves the parser's diagnostics.
+      return load(data, { schema: legacyDefaultSchema });
+    } catch (error) {
+      throw new ParserError(getErrorMessage(error) || "Parser Error", file.url);
     }
   },
 } satisfies Plugin;

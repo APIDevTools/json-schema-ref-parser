@@ -1,21 +1,17 @@
-import { assert, describe, expect, it } from "vitest";
-import $RefParser from "../../../lib/index.js";
+import { describe, expect, it } from "vitest";
+import $RefParser, { type ParserOptions, type Plugin, type ResolvedFileInfo } from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
 import parsedSchema from "./parsed.js";
 import dereferencedSchema from "./dereferenced.js";
 import { JSONParserErrorGroup, ParserError, UnmatchedParserError } from "../../../lib/util/errors.js";
-import type { ParserOptions } from "../../../lib/options";
 
 interface FileSchema {
   definitions: Record<keyof typeof parsedSchema.schema.definitions, string | Buffer | undefined>;
 }
 
-function normalizeBuffers(schema: FileSchema) {
-  const entries = Object.entries(schema.definitions).map(
-    ([name, value]) => [name, helper.convertNodeBuffersToPOJOs(value)] as const,
-  );
-  return { ...schema, definitions: Object.fromEntries(entries) };
+function reverse(file: ResolvedFileInfo) {
+  return file.data.toString().split("").reverse().join("");
 }
 
 describe("References to non-JSON files", () => {
@@ -50,14 +46,13 @@ describe("References to non-JSON files", () => {
     const parser = new $RefParser<FileSchema>();
     const schema = await parser.dereference(baseUrl);
     expect(schema).to.equal(parser.schema);
-    expect(normalizeBuffers(schema)).to.deep.equal(dereferencedSchema.defaultParsers);
-    // The "circular" flag should NOT be set
+    expect(schema).to.deep.equal(dereferencedSchema.defaultParsers);
     expect(parser.$refs.circular).to.equal(false);
   });
 
   it("should bundle successfully", async () => {
     const schema = await $RefParser.bundle<FileSchema>(baseUrl);
-    expect(normalizeBuffers(schema)).to.deep.equal(dereferencedSchema.defaultParsers);
+    expect(schema).to.deep.equal(dereferencedSchema.defaultParsers);
   });
 
   it('should parse text as binary if "parse.text" is disabled', async () => {
@@ -68,66 +63,64 @@ describe("References to non-JSON files", () => {
         // Parse all non-YAML files as binary
         binary: {
           canParse(file) {
-            return file.url.substr(-5) !== ".yaml";
+            return !file.url.endsWith(".yaml");
           },
         },
       },
     } satisfies ParserOptions<FileSchema>;
     const schema = await $RefParser.dereference<FileSchema>(baseUrl, opts);
-    expect(normalizeBuffers(schema)).to.deep.equal(dereferencedSchema.binaryParser);
+    expect(schema).to.deep.equal(dereferencedSchema.binaryParser);
+  });
+
+  it.each([".css", ".png"])("ignores a %s extension in the query when selecting a parser", async (extension) => {
+    const schema = await $RefParser.parse(`memory://host/schema?name=example${extension}`, {
+      resolve: { memory: { canRead: true, read: Buffer.from('{"type":"object"}') } },
+    });
+    expect(schema).toEqual({ type: "object" });
   });
 
   it("should throw an error if no parser can be matched", async () => {
-    try {
-      await $RefParser.dereference(baseUrl, {
+    const err = await helper.rejection(
+      $RefParser.dereference(baseUrl, {
         parse: {
           yaml: false,
           json: false,
           text: false,
           binary: false,
         },
-      });
-      helper.shouldNotGetCalled();
-    } catch (err) {
-      assert.instanceOf(err, SyntaxError);
-      expect(err.message).to.contain("Unable to parse ");
-      expect(err.message).to.contain("parsers/parsers.yaml");
-    }
+      }),
+      SyntaxError,
+    );
+    expect(err.message).to.contain("Unable to parse ");
+    expect(err.message).to.contain("parsers/parsers.yaml");
   });
 
   it("should throw an error if no parser returned a result", async () => {
-    try {
-      await $RefParser.dereference(baseUrl, {
+    const err = await helper.rejection(
+      $RefParser.dereference(baseUrl, {
         parse: {
           yaml: {
             canParse: true,
-            parse() {
-              return;
-            },
+            parse: () => undefined,
           },
           json: false,
           text: false,
           binary: false,
         },
-      });
-      helper.shouldNotGetCalled();
-    } catch (err) {
-      // would time out otherwise
-      assert.instanceOf(err, ParserError);
-      expect(err.message).to.contain("No promise has been returned or callback has been called.");
-    }
+      }),
+      ParserError,
+    );
+    expect(err.message).to.contain("No promise has been returned or callback has been called.");
   });
 
   it('should throw an error if "parse.text" and "parse.binary" are disabled', async () => {
-    try {
-      await $RefParser.dereference(baseUrl, {
+    const err = await helper.rejection(
+      $RefParser.dereference(baseUrl, {
         parse: { text: false, binary: false },
-      });
-      helper.shouldNotGetCalled();
-    } catch (err) {
-      assert.instanceOf(err, ParserError);
-      expect(err.message).to.contain("Error parsing ");
-    }
+      }),
+      ParserError,
+    );
+    expect(err.message).to.contain("Error parsing ");
   });
 
   it("should use a custom parser with static values", async () => {
@@ -144,55 +137,29 @@ describe("References to non-JSON files", () => {
     expect(schema).to.deep.equal(dereferencedSchema.staticParser);
   });
 
-  it("should use a custom parser that returns a value", async () => {
-    const schema = await $RefParser.dereference<FileSchema>(baseUrl, {
-      parse: {
-        // A custom parser that returns the contents of ".foo" files, in reverse
-        reverseFooParser: {
-          canParse(file) {
-            return file.url.substr(-4) === ".foo";
-          },
-          parse(file) {
-            return file.data.toString().split("").reverse().join("");
-          },
+  it.each([
+    ["value", { canParse: (file) => file.url.endsWith(".foo"), parse: reverse }],
+    [
+      "callback",
+      {
+        canParse: /\.FOO$/i,
+        parse(file, callback) {
+          callback(null, reverse(file));
         },
       },
-    });
-    expect(normalizeBuffers(schema)).to.deep.equal(dereferencedSchema.customParser);
-  });
-
-  it("should use a custom parser that calls a callback", async () => {
-    const schema = await $RefParser.dereference<FileSchema>(baseUrl, {
-      parse: {
-        // A custom parser that returns the contents of ".foo" files, in reverse
-        reverseFooParser: {
-          canParse: /\.FOO$/i,
-          parse(file, callback) {
-            const reversed = file.data.toString().split("").reverse().join("");
-            callback(null, reversed);
-          },
+    ],
+    [
+      "promise",
+      {
+        canParse: [".foo"],
+        async parse(file) {
+          return reverse(file);
         },
       },
-    });
-    expect(normalizeBuffers(schema)).to.deep.equal(dereferencedSchema.customParser);
-  });
-
-  it("should use a custom parser that returns a promise", async () => {
-    const schema = await $RefParser.dereference<FileSchema>(baseUrl, {
-      parse: {
-        // A custom parser that returns the contents of ".foo" files, in reverse
-        reverseFooParser: {
-          canParse: [".foo"],
-          async parse(file) {
-            const reversed = await new Promise<string>((resolve) => {
-              resolve(file.data.toString().split("").reverse().join(""));
-            });
-            return reversed;
-          },
-        },
-      },
-    });
-    expect(normalizeBuffers(schema)).to.deep.equal(dereferencedSchema.customParser);
+    ],
+  ] satisfies [string, Plugin<FileSchema>][])("should use a custom parser with a %s", async (_, reverseFooParser) => {
+    const schema = await $RefParser.dereference<FileSchema>(baseUrl, { parse: { reverseFooParser } });
+    expect(schema).to.deep.equal(dereferencedSchema.customParser);
   });
 
   it("should continue parsing if a custom parser fails", async () => {
@@ -209,12 +176,12 @@ describe("References to non-JSON files", () => {
         },
       },
     });
-    expect(normalizeBuffers(schema)).to.deep.equal(dereferencedSchema.defaultParsers);
+    expect(schema).to.deep.equal(dereferencedSchema.defaultParsers);
   });
 
   it("should normalize errors thrown by parsers", async () => {
-    try {
-      await $RefParser.dereference(baseUrl, {
+    const err = await helper.rejection(
+      $RefParser.dereference(baseUrl, {
         parse: {
           // A custom parser that always fails,
           // so the built-in parsers will be used as a fallback
@@ -225,13 +192,11 @@ describe("References to non-JSON files", () => {
             },
           },
         },
-      });
-      helper.shouldNotGetCalled();
-    } catch (err) {
-      assert.instanceOf(err, ParserError);
-      expect(err.message).to.contain("Error parsing");
-      expect(err.message).to.contain("arsers/parsers.yaml: Woops");
-    }
+      }),
+      ParserError,
+    );
+    expect(err.message).to.contain("Error parsing");
+    expect(err.message).to.contain("arsers/parsers.yaml: Woops");
   });
 
   it.each([new Error("Custom parser failed"), "Custom parser failed"])(
@@ -264,10 +229,10 @@ describe("References to non-JSON files", () => {
   );
 
   it("should throw a grouped error if no parser can be matched and continueOnError is true", async () => {
-    try {
-      const parser = new $RefParser();
+    const parser = new $RefParser();
 
-      await parser.dereference(baseUrl, {
+    const err = await helper.rejection(
+      parser.dereference(baseUrl, {
         parse: {
           yaml: false,
           json: false,
@@ -275,20 +240,18 @@ describe("References to non-JSON files", () => {
           binary: false,
         },
         continueOnError: true,
-      });
-      helper.shouldNotGetCalled();
-    } catch (err) {
-      assert.instanceOf(err, JSONParserErrorGroup);
-      expect(err.errors.length).to.equal(1);
-      expect(err.errors).to.containSubset([
-        {
-          name: UnmatchedParserError.name,
-          message: (message: string) => message.startsWith("Could not find parser for"),
-          path: [],
-          source: (message: string) =>
-            message.endsWith("specs/parsers/parsers.yaml") || message.startsWith("http://localhost"),
-        },
-      ]);
-    }
+      }),
+      JSONParserErrorGroup,
+    );
+    expect(err.errors.length).to.equal(1);
+    expect(err.errors).to.containSubset([
+      {
+        name: UnmatchedParserError.name,
+        message: (message: string) => message.startsWith("Could not find parser for"),
+        path: [],
+        source: (message: string) =>
+          message.endsWith("specs/parsers/parsers.yaml") || message.startsWith("http://localhost"),
+      },
+    ]);
   });
 });

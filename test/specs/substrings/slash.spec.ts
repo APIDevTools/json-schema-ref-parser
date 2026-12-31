@@ -1,8 +1,6 @@
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import path from "../../utils/path.js";
-
-import { expect } from "vitest";
 
 describe("$refs that include slashes", () => {
   it("prefers exact tokens, then the longest matching slash key on token boundaries", async () => {
@@ -39,6 +37,13 @@ describe("$refs that include slashes", () => {
     const options = matcher ? { resolveExcludedPathMatcher: () => false } : {};
     await expect($RefParser.dereference(schema, options)).rejects.toMatchObject({ code: "EMISSINGPOINTER" });
     expect(probes).toBeLessThan(10);
+  });
+
+  it("reports the matched slash key as a single token in the resolved prefix", async () => {
+    const refs = await $RefParser.resolve({ "a/b": { "c/d": { inner: 1 } } });
+    expect(() => refs.get("#/a/b/c/d/inner/missing")).toThrow(
+      expect.objectContaining({ targetToken: "missing", targetFound: "#/a~1b/c~1d/inner" }),
+    );
   });
 
   it("should parse successfully", async () => {

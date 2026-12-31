@@ -1,12 +1,9 @@
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
 import parsedSchema from "./parsed.js";
 import dereferencedSchema from "./dereferenced.js";
-import bundledSchema from "./bundled.js";
-
-import { expect } from "vitest";
 
 describe("Schema with $ref at root level", () => {
   it("should parse successfully", async () => {
@@ -40,6 +37,6 @@ describe("Schema with $ref at root level", () => {
     const parser = new $RefParser();
     const schema = await parser.bundle(path.rel("test/specs/internal-root-ref/internal-root-ref.yaml"));
     expect(schema).to.equal(parser.schema);
-    expect(schema).to.deep.equal(bundledSchema);
+    expect(schema).to.deep.equal(parsedSchema);
   });
 });

@@ -1,157 +1,82 @@
 # The $RefParser class
 
-This is the default export of JSON Schema $Ref Parser. You can creates instances of this class using `new $RefParser()`, or you can just call its [static methods](README.md#class-methods-vs-instance-methods).
+`$RefParser` is the package's default export. Its [static and instance methods](README.md#class-methods-vs-instance-methods)
+accept a schema object, a boolean schema, a file path or a URL. To give an in-memory schema a base URI, pass
+`(path, schema, options)`. Use an empty object for `options` if you want the defaults.
 
-##### Properties
+| Method                                               | Result                                            |
+| ---------------------------------------------------- | ------------------------------------------------- |
+| [`parse`](#parseschema-options-callback)             | A single document with its original pointers      |
+| [`resolve`](#resolveschema-options-callback)         | A registry of the root and referenced documents   |
+| [`bundle`](#bundleschema-options-callback)           | One document with internal references             |
+| [`dereference`](#dereferenceschema-options-callback) | A value with references replaced by their targets |
 
-- [`schema`](#schema)
-- [`$refs`](#refs)
-
-##### Methods
-
-- [`dereference()`](#dereferenceschema-options-callback)
-- [`bundle()`](#bundleschema-options-callback)
-- [`parse()`](#parseschema-options-callback)
-- [`resolve()`](#resolveschema-options-callback)
+Each method accepts [options](options.md) and returns a promise. With an [error-first callback](README.md#callbacks-vs-promises),
+the callback receives `(error, result)`. For `resolve`, the result is the [`$Refs` registry](refs.md).
 
 ### `schema`
 
-The `schema` property is the parsed/bundled/dereferenced JSON Schema object. This is the same value that is passed to the callback function (or Promise) when calling the [`parse`](#parseschema-options-callback), [`bundle`](#bundleschema-options-callback), or [`dereference`](#dereferenceschema-options-callback) methods.
-
-```javascript
-let parser = new $RefParser();
-
-parser.schema; // => null
-
-let schema = await parser.dereference("my-schema.json");
-typeof parser.schema; // => "object"
-
-schema === parser.schema; // => true
-```
+An instance starts with `schema` set to `null`. After a successful call it holds the parsed, bundled or dereferenced
+value. A root reference can resolve to a scalar.
 
 ### `$refs`
 
-The `$refs` property is a [`$Refs`](refs.md) object, which lets you access all of the externally-referenced files in the schema, as well as easily get and set specific values in the schema using JSON pointers.
-
-This is the same value that is passed to the callback function (or Promise) when calling the [`resolve`](#resolveschema-options-callback) method.
+The [`$Refs` registry](refs.md) tracks documents loaded during the last operation. Each new operation replaces it.
 
 ```javascript
-let parser = new $RefParser();
-
-parser.$refs.paths(); // => [] empty array
-
-await parser.dereference("my-schema.json");
-parser.$refs.paths(); // => ["my-schema.json"]
+const parser = new $RefParser();
+const refs = await parser.resolve("my-schema.json");
+console.log(refs === parser.$refs); // true
+console.log(parser.schema, refs.paths());
 ```
 
 ### `dereference(schema, [options], [callback])`
 
-- **schema** (_required_) - `string` or `object`<br>
-  A JSON Schema object, or the file path or URL of a JSON Schema file. See the [`parse`](#parseschema-options-callback) method for more info.
-
-- **options** (_optional_) - `object`<br>
-  See [options](options.md) for the full list of options
-
-- **callback** (_optional_) - `function(err, schema)`<br>
-  A callback that will receive the dereferenced schema object
-
-- **Return Value:** `Promise`<br>
-  See [Callbacks vs. Promises](README.md#callbacks-vs-promises)
-
-Dereferences all `$ref` pointers in the JSON Schema, replacing each reference with its resolved value. This results in a schema object that does not contain _any_ `$ref` pointers. Instead, it's a normal JavaScript object tree that can easily be crawled and used just like any other JavaScript object. This is great for programmatic usage, especially when using tools that don't understand JSON references.
-
-The `dereference` method maintains object reference equality, meaning that all `$ref` pointers that point to the same object will be replaced with references to the same object. Again, this is great for programmatic usage, but it does introduce the risk of [circular references](README.md#circular-refs), so be careful if you intend to serialize the schema using [`JSON.stringify()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON/stringify). Consider using the [`bundle`](#bundleschema-options-callback) method instead, which does not create circular references.
+Replace references with their values. Repeated references to one object share that object by default.
+Set `dereference.cloneReferences` for independent copies of non-circular targets. Set `mutateInputSchema: false`
+to preserve the original input. See [circular references](README.md#circular-refs) before serializing the result.
 
 ```javascript
-let schema = await $RefParser.dereference("my-schema.yaml");
-
-// The `schema` object is a normal JavaScript object,
-// so you can easily access any part of the schema using simple dot notation
-console.log(schema.definitions.person.properties.firstName); // => {type: "string"}
-
-// Object reference equality works as expected
-schema.definitions.thing === schema.definitions.batmobile; // => true
+const schema = await $RefParser.dereference({
+  $defs: { address: { type: "object" } },
+  billing: { $ref: "#/$defs/address" },
+  shipping: { $ref: "#/$defs/address" },
+});
+console.log(schema.billing === schema.shipping); // true
 ```
 
 ### `bundle(schema, [options], [callback])`
 
-- **schema** (_required_) - `string` or `object`<br>
-  A JSON Schema object, or the file path or URL of a JSON Schema file. See the [`parse`](#parseschema-options-callback) method for more info.
-
-- **options** (_optional_) - `object`<br>
-  See [options](options.md) for the full list of options
-
-- **callback** (_optional_) - `function(err, schema)`<br>
-  A callback that will receive the bundled schema object
-
-- **Return Value:** `Promise`<br>
-  See [Callbacks vs. Promises](README.md#callbacks-vs-promises)
-
-Bundles all referenced files/URLs into a single schema that only has _internal_ `$ref` pointers. This lets you split-up your schema however you want while you're building it, but easily combine all those files together when it's time to package or distribute the schema to other people. The resulting schema size will be small, since it will still contain _internal_ JSON references rather than being [fully-dereferenced](#dereferenceschema-options-callback).
-
-This also eliminates the risk of [circular references](README.md#circular-refs), so the schema can be safely serialized using [`JSON.stringify()`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON/stringify).
+Embed external resources and rewrite references to point inside the resulting document.
+Recursive references remain pointers, so bundling a JSON document keeps it serializable.
 
 When bundling schema resources, the parser can rewrite a relative identifier to keep it distinct after the file moves. For example, two files named `left/index.json` and `right/index.json` can each declare `$id: "index.json"`. The bundle keeps the directory in each identifier so references inside those files continue to select the correct resource.
 
 ```javascript
-let schema = await $RefParser.bundle("my-schema.yaml");
-console.log(schema.definitions.person); // => {$ref: "#/definitions/schemas~1people~1Bruce-Wayne.json"}
+const bundled = await $RefParser.bundle("my-schema.yaml");
+console.log(JSON.stringify(bundled));
 ```
 
 ### `parse(schema, [options], [callback])`
 
-- **schema** (_required_) - `string` or `object`<br>
-  A JSON Schema object, or the file path or URL of a JSON Schema file.
-  <br><br>
-  The path can be absolute or relative. In Node, the path is relative to `process.cwd()`. In the browser, it's relative to the URL of the page.
-
-- **options** (_optional_) - `object`<br>
-  See [options](options.md) for the full list of options
-
-- **callback** (_optional_) - `function(err, schema)`<br>
-  A callback that will receive the parsed schema object, or an error
-
-- **Return Value:** `Promise`<br>
-  See [Callbacks vs. Promises](README.md#callbacks-vs-promises)
-
-> This method is used internally by other methods, such as [`bundle`](#bundleschema-options-callback) and [`dereference`](#dereferenceschema-options-callback). You probably won't need to call this method yourself.
-
-Parses the given JSON Schema file (in JSON or YAML format), and returns it as a JavaScript object. This method **does not** resolve `$ref` pointers or dereference anything. It simply parses _one_ file and returns it.
+Read one schema without following its references. Relative paths start at `process.cwd()` in Node.js or the
+current page URL in a browser. Use a [custom parser](plugins/parsers.md) to support other formats.
 
 ```javascript
-let schema = await $RefParser.parse("my-schema.yaml");
-console.log(schema.definitions.person); // => {$ref: "schemas/people/Bruce-Wayne.json"}
+const schema = await $RefParser.parse("my-schema.yaml");
+console.log(schema.definitions.person.$ref);
 ```
 
 ### `resolve(schema, [options], [callback])`
 
-- **path** (_required_) - `string` or `object`<br>
-  A JSON Schema object, or the file path or URL of a JSON Schema file. See the [`parse`](#parseschema-options-callback) method for more info.
-
-- **options** (_optional_) - `object`<br>
-  See [options](options.md) for the full list of options
-
-- **callback** (_optional_) - `function(err, $refs)`<br>
-  A callback that will receive a [`$Refs`](refs.md) object
-
-- **Return Value:** `Promise`<br>
-  See [Callbacks vs. Promises](README.md#callbacks-vs-promises)
-
-> This method is used internally by other methods, such as [`bundle`](#bundleschema-options-callback) and [`dereference`](#dereferenceschema-options-callback). You probably won't need to call this method yourself.
-
-Resolves all JSON references (`$ref` pointers) in the given JSON Schema file. If it references any other files/URLs, then they will be downloaded and resolved as well. This method **does not** dereference anything. It simply gives you a [`$Refs`](refs.md) object, which is a map of all the resolved references and their values.
+Load referenced documents while leaving the pointers intact. Use the resulting [`$Refs` object](refs.md)
+to inspect and update values. You can also supply [custom resolvers](plugins/resolvers.md).
 
 In schemas declaring draft-04, draft-06, or draft-07, an `id` (draft-04) or `$id` (draft-06 and draft-07) next to a nested `$ref` does not change its base URI. In draft 2019-09 and 2020-12, a sibling `$id` sets the base URI. For compatibility, the parser honors the document's root identifier in all these drafts.
 
 ```javascript
-let $refs = await $RefParser.resolve("my-schema.yaml");
-
-// $refs.paths() returns the paths of all the files in your schema
-let filePaths = $refs.paths();
-
-// $refs.get() lets you query parts of your schema
-let name = $refs.get("schemas/people/Bruce-Wayne.json#/properties/name");
-
-// $refs.set() lets you change parts of your schema
-$refs.set("schemas/people/Bruce-Wayne.json#/properties/favoriteColor/default", "black");
+const refs = await $RefParser.resolve("my-schema.yaml");
+console.log(refs.paths());
+const name = refs.get("schemas/person.json#/properties/name");
+refs.set("schemas/person.json#/properties/favoriteColor/default", "black");
 ```

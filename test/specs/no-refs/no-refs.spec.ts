@@ -1,10 +1,8 @@
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
 import parsedSchema from "./parsed.js";
-
-import { expect } from "vitest";
 
 describe("Schema without any $refs", () => {
   it("should parse successfully", async () => {
@@ -29,7 +27,6 @@ describe("Schema without any $refs", () => {
     const schema = await parser.dereference(path.rel("test/specs/no-refs/no-refs.yaml"));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(parsedSchema);
-    // The "circular" flag should NOT be set
     expect(parser.$refs.circular).to.equal(false);
   });
 

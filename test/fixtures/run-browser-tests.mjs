@@ -1,51 +1,20 @@
-import { createServer } from "node:net";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { fileURLToPath } from "node:url";
+import { serveFixtures } from "./server.ts";
 
-async function getOpenPort() {
-  const probe = createServer();
-
-  await new Promise((resolve, reject) => {
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", resolve);
-  });
-
-  const address = probe.address();
-  if (!address || typeof address === "string") {
-    throw new Error("Expected an ephemeral TCP port for browser tests");
-  }
-
-  await new Promise((resolve, reject) => {
-    probe.close((error) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve();
-      }
-    });
-  });
-
-  return address.port;
-}
-
-const port = await getOpenPort();
 const vitest = fileURLToPath(new URL("vitest.mjs", import.meta.resolve("vitest/package.json")));
-
-const child = spawn(process.execPath, [vitest, "--coverage"], {
-  stdio: "inherit",
-  env: {
-    ...process.env,
-    BROWSER: "true",
-    TEST_HTTP_PORT: String(port),
-    TEST_HTTP_BASE_URL: `http://localhost:${port}/`,
-  },
-});
-
-child.on("exit", (code, signal) => {
+const server = await serveFixtures();
+try {
+  const child = spawn(process.execPath, [vitest, "--coverage", ...process.argv.slice(2)], {
+    stdio: "inherit",
+    env: { ...process.env, BROWSER: "true", TEST_HTTP_BASE_URL: `http://localhost:${server.address().port}/` },
+  });
+  const [code, signal] = await once(child, "exit");
   if (signal) {
     process.kill(process.pid, signal);
-    return;
   }
-
-  process.exit(code ?? 1);
-});
+  process.exitCode = code ?? 1;
+} finally {
+  server.close();
+}

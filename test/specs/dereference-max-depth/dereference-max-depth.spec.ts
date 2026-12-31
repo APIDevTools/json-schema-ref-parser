@@ -3,36 +3,24 @@ import $RefParser from "../../../lib/index.js";
 
 type NestedSchema = { type: "string" } | { type: "object"; properties: { nested: NestedSchema } };
 
+function nestedSchema(levels: number) {
+  let schema: NestedSchema = { type: "string" };
+  for (let i = 0; i < levels; i++) {
+    schema = { type: "object", properties: { nested: schema } };
+  }
+  return schema;
+}
+
 describe("Dereference max depth", () => {
   it("should throw RangeError when max depth is exceeded", async () => {
-    // Build a deeply nested schema that exceeds the default max depth
-    let schema: NestedSchema = { type: "string" };
-    for (let i = 0; i < 600; i++) {
-      schema = {
-        type: "object",
-        properties: {
-          nested: schema,
-        },
-      };
-    }
-
+    const schema = nestedSchema(600);
     const parser = new $RefParser();
     await expect(parser.dereference(schema)).rejects.toThrow(RangeError);
     await expect(parser.dereference(schema)).rejects.toThrow(/Maximum dereference depth/);
   });
 
   it("should allow configuring max depth", async () => {
-    // Build a schema that's 20 levels deep
-    let schema: NestedSchema = { type: "string" };
-    for (let i = 0; i < 20; i++) {
-      schema = {
-        type: "object",
-        properties: {
-          nested: schema,
-        },
-      };
-    }
-
+    const schema = nestedSchema(20);
     const parser = new $RefParser();
 
     // Should fail with a low max depth
@@ -43,6 +31,13 @@ describe("Dereference max depth", () => {
     const result = await parser2.dereference(schema, { dereference: { maxDepth: 50 } });
     expect(result).toBeDefined();
     expect(result.type).toBe("object");
+  });
+
+  it("checks depth even when an earlier occurrence cached the target", async () => {
+    const schema = { target: {}, first: { $ref: "#/target" }, deeper: { again: { $ref: "#/target" } } };
+    await expect($RefParser.dereference(schema, { dereference: { maxDepth: 1 } })).rejects.toThrow(
+      "Maximum dereference depth (1) exceeded at #/deeper/again",
+    );
   });
 
   it("should apply max depth to reference chains", async () => {

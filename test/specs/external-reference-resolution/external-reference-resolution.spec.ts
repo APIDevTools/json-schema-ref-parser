@@ -15,6 +15,20 @@ interface ResolvedSchema {
 }
 
 describe("externalReferenceResolution option (issue #384)", () => {
+  it.each(["bundle", "dereference"] as const)("uses the root for indirect references during %s", async (operation) => {
+    const options = {
+      resolve: { file: false, http: false, memory: { canRead: true, read: { type: "integer" } } },
+      dereference: { externalReferenceResolution: "root" },
+    } as const;
+    const schema = { alias: { $ref: "#/direct" }, direct: { $ref: "value.json" } };
+    const parser = new $RefParser();
+    const result = await parser[operation]("mem://example/nested/schema.json", schema, options);
+    expect(parser.$refs.paths()).toContain(path.unixify(path.abs("value.json")));
+    const restored = await $RefParser.dereference<{ alias: object; direct: object }>(result);
+    expect(restored.alias).toEqual({ type: "integer" });
+    expect(restored.alias).toBe(restored.direct);
+  });
+
   it("should resolve relative $ref paths relative to the schema file by default", async () => {
     const parser = new $RefParser<ResolvedSchema>();
     const schema = path.rel("test/specs/external-reference-resolution/schemas/main.json");

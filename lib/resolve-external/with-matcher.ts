@@ -1,5 +1,7 @@
 import $Ref, { type ReferenceObject } from "../ref.js";
-import { isObject } from "../util/object.js";
+import { assertDepth, type Budget, LookupSteps } from "../util/limits.js";
+import { referenceBase } from "../util/reference-location.js";
+import { defineDataProperty, findActiveMerge, isObject, type MergeChain } from "../util/object.js";
 import Pointer, { hasOwnToken, slashKeys } from "../pointer.js";
 import parse from "../parse.js";
 import { resolveReferencePath } from "./reference-path.js";
@@ -13,14 +15,15 @@ import type $RefParser from "../index.js";
 interface LocatedValue<T = unknown> {
   value: T;
   path: string;
-  originPaths?: readonly string[];
+  /** Unmerged occurrences already have their sole origin in path. */
+  originPaths?: readonly string[] | undefined;
   scopeBase: string;
   dynamicIdScope: boolean;
   legacyIdScope: LegacyIdScope;
   children?: Map<string, LocatedValue | DeferredChild>;
   referenceLocation?: LocatedValue;
   owner?: LocatedValue;
-  resolveMetadata?: () => void;
+  metadataSource?: LocatedValue | undefined;
 }
 
 type LocatedObject = LocatedValue<Record<string, unknown>>;
@@ -36,20 +39,13 @@ interface DeferredChild {
 
 interface ObjectChain {
   value: object;
-  parent?: ObjectChain;
+  parent: ObjectChain | undefined;
 }
 
 interface ReferenceChain {
   path: string;
   depth: number;
-  parent?: ReferenceChain;
-}
-
-interface MergeChain {
-  target: object;
-  source: object;
-  value: LocatedValue;
-  parent?: MergeChain;
+  parent: ReferenceChain | undefined;
 }
 
 interface ResolveContext<S extends object, O extends ParserOptions<S>> {
@@ -100,7 +96,6 @@ export default async function resolveExternalWithMatcher<S extends object, O ext
     {
       value: parser.schema,
       path: rootPath + "#",
-      originPaths: [rootPath + "#"],
       scopeBase: rootScopeBase,
       dynamicIdScope: root.dynamicIdScope,
       legacyIdScope: root.legacyIdScope,
@@ -121,7 +116,11 @@ function visitOccurrence<S extends object, O extends ParserOptions<S>>(
   scopeBase: string,
   path: string,
 ) {
+  const limits = context.$refs._limits;
+  limits.check();
   if (context.visited.has(value)) {
+    // Each child is matched at the new logical path before any further loads.
+    limits.steps.add(1 + Object.keys(value).length);
     context.sharedScopeChars = countSharedScope(context.sharedScopeChars, scopeBase, path);
   } else {
     context.visited.add(value);
@@ -184,7 +183,7 @@ async function crawlOccurrence<S extends object, O extends ParserOptions<S>>(
   ensureLocationMetadata(occurrence);
   visitOccurrence(context, value, occurrence.scopeBase, pathFromRoot);
 
-  const nextActiveObjects: ObjectChain = { value, ...(activeObjects ? { parent: activeObjects } : {}) };
+  const nextActiveObjects: ObjectChain = { value, parent: activeObjects };
   if ($Ref.isAllowed$Ref(value, context.options)) {
     const traversed = await crawlReferenceOccurrence(occurrence, value, pathFromRoot, activeReferences, context);
     if (traversed instanceof PendingAlias) {
@@ -219,46 +218,67 @@ async function crawlChildren<S extends object, O extends ParserOptions<S>>(
   context: ResolveContext<S, O>,
 ) {
   const value = occurrence.value;
-  await Promise.all(
-    Object.keys(value)
-      .filter((key) => key !== "$ref" || !$Ref.is$Ref(value))
-      .map(async (key) => {
-        const childPathFromRoot = Pointer.join(pathFromRoot, key);
-        if (occurrence.children) {
-          if (requiresChildPrecheck(occurrence, key) && context.excludedPathMatcher(childPathFromRoot, undefined)) {
-            markExcludedChildOrigins(occurrence, key, context);
-            return;
-          }
-        } else {
-          const descriptor = Object.getOwnPropertyDescriptor(value, key);
-          if (descriptor?.get && context.excludedPathMatcher(childPathFromRoot, undefined)) {
-            markExcludedChildOrigins(occurrence, key, context);
-            return;
-          }
+  await visitChildren(value, context, (key) => {
+    if (key === "$ref" && $Ref.is$Ref(value)) {
+      return;
+    }
+    const path = Pointer.join(pathFromRoot, key);
+    const precheck = occurrence.children
+      ? requiresChildPrecheck(occurrence, key)
+      : Object.getOwnPropertyDescriptor(value, key)?.get;
+    if (precheck && context.excludedPathMatcher(path, undefined)) {
+      markExcludedChildOrigins(occurrence, key, context);
+      return;
+    }
 
-          const childValue = value[key];
-          const child = locateChildValue(occurrence, key, childValue);
-          if (context.excludedPathMatcher(childPathFromRoot, childValue)) {
-            markExcludedChildOrigins(occurrence, key, context);
-            return;
-          }
+    const located = occurrence.children ? locateChild(occurrence, key) : undefined;
+    if (occurrence.children && !located) {
+      return;
+    }
+    const child = located ? located.value : value[key];
+    if (context.excludedPathMatcher(path, child)) {
+      markExcludedChildOrigins(occurrence, key, context);
+      return;
+    }
+    if (!isObject(child) || ArrayBuffer.isView(child)) {
+      return;
+    }
+    return crawlOccurrence(
+      located ?? locateChildValue(occurrence, key, child),
+      path,
+      activeObjects,
+      activeReferences,
+      context,
+      true,
+    );
+  });
+}
 
-          await crawlOccurrence(child, childPathFromRoot, activeObjects, activeReferences, context, true);
-          return;
+/** Match scalar properties synchronously and keep only a batch of child walks in flight. */
+async function visitChildren<S extends object, O extends ParserOptions<S>>(
+  value: object,
+  context: ResolveContext<S, O>,
+  visit: (key: string) => Promise<void> | undefined,
+) {
+  const tasks: Promise<void>[] = [];
+  try {
+    for (const key of Object.keys(value)) {
+      context.$refs._limits.check();
+      const task = visit(key);
+      if (task) {
+        tasks.push(task);
+        if (tasks.length === 32) {
+          await Promise.all(tasks);
+          tasks.length = 0;
         }
-
-        const child = locateChild(occurrence, key);
-        if (!child) {
-          return;
-        }
-        if (context.excludedPathMatcher(childPathFromRoot, child.value)) {
-          markExcludedChildOrigins(occurrence, key, context);
-          return;
-        }
-
-        await crawlOccurrence(child, childPathFromRoot, activeObjects, activeReferences, context, true);
-      }),
-  );
+      }
+    }
+  } catch (error) {
+    // A throwing matcher must not leave earlier async reads unobserved.
+    void Promise.allSettled(tasks);
+    throw error;
+  }
+  await Promise.all(tasks);
 }
 
 /** Resolves one reference and crawls its effective, origin-aware value at the same logical path. */
@@ -269,47 +289,45 @@ async function crawlReferenceOccurrence<S extends object, O extends ParserOption
   activeReferences: ReferenceChain | undefined,
   context: ResolveContext<S, O>,
 ) {
-  const referenceLocation = source.referenceLocation || source;
-  ensureLocationMetadata(referenceLocation);
-  const external = $Ref.isExternal$Ref(reference);
-  const resolutionBase =
-    external && context.options.dereference?.externalReferenceResolution === "root"
-      ? url.cwd()
-      : referenceLocation.dynamicIdScope
-        ? referenceLocation.scopeBase
-        : referenceLocation.path;
-  const resolvedPath = resolveReferencePath(
-    resolutionBase,
-    reference.$ref,
-    referenceLocation.path,
-    context.$refs,
-    context.options,
-  );
-  if (!resolvedPath || hasReference(activeReferences, resolvedPath)) {
+  const followed = await followReference(source, reference, activeReferences, context);
+  if (!followed || followed === "circular") {
     return false;
   }
-  assertReferenceDepth(activeReferences, referenceLocation.path, context.options);
-
-  if (
-    external &&
-    !(await loadExternalDocument(reference, resolvedPath, resolutionBase, referenceLocation.path, context))
-  ) {
-    return false;
+  if (followed instanceof PendingAlias) {
+    return followed;
   }
-
-  const nextActiveReferences: ReferenceChain = {
-    path: resolvedPath,
-    depth: (activeReferences?.depth ?? 0) + 1,
-    ...(activeReferences ? { parent: activeReferences } : {}),
-  };
-  const target = await selectTarget(resolvedPath, pathFromRoot, context, nextActiveReferences);
-  if (!target || target instanceof PendingAlias) {
-    return target ?? false;
-  }
-
-  const effective = mergeReferenceOccurrence(source, target, context.options.dereference?.mergeKeys ?? true);
-  await crawlOccurrence(effective, pathFromRoot, undefined, nextActiveReferences, context);
+  const effective = mergeReferenceOccurrence(source, followed.target, context);
+  await crawlOccurrence(effective, pathFromRoot, undefined, followed.chain, context);
   return true;
+}
+
+/** Intermediate and final references use the same origin, depth, and document loading rules. */
+async function followReference<S extends object, O extends ParserOptions<S>>(
+  source: LocatedValue,
+  reference: ReferenceObject,
+  parent: ReferenceChain | undefined,
+  context: ResolveContext<S, O>,
+  steps = new LookupSteps(context.$refs._limits.steps),
+): Promise<{ target: LocatedValue; chain: ReferenceChain } | PendingAlias | "circular" | undefined> {
+  const location = source.referenceLocation ?? source;
+  ensureLocationMetadata(location);
+  const { options, $refs } = context;
+  const base = referenceBase(reference.$ref, location, options.dereference?.externalReferenceResolution);
+  const path = resolveReferencePath(base, reference.$ref, location.path, $refs, options);
+  if (!path) {
+    return;
+  }
+  if (hasReference(parent, path)) {
+    return "circular";
+  }
+  const depth = (parent?.depth ?? 0) + 1;
+  assertDepth(depth, options.dereference?.maxDepth ?? 500, location.path);
+  if (reference.$ref[0] !== "#" && !(await loadExternalDocument(reference, path, base, location.path, context))) {
+    return;
+  }
+  const chain = { path, depth, parent };
+  const target = await selectTarget(path, context, chain, steps);
+  return !target || target instanceof PendingAlias ? target : { target, chain };
 }
 
 /** Reads and parses an external document once, even when multiple occurrences race to use it. */
@@ -321,18 +339,17 @@ async function loadExternalDocument<S extends object, O extends ParserOptions<S>
   context: ResolveContext<S, O>,
 ) {
   const withoutHash = url.stripHash(resolvedPath);
-  const inFlight = context.documentLoads.get(withoutHash);
+  const existing = context.$refs._get$Ref(withoutHash);
+  const inFlight = context.documentLoads.get(existing?.path ?? withoutHash);
   if (inFlight) {
     return inFlight;
   }
 
-  const existing = context.$refs._get$Ref(withoutHash);
   if (existing) {
-    markPhysicalExternalDocument(withoutHash, context);
-    return !isHandledError(existing.value);
+    return noteDocument(existing, context);
   }
 
-  const load = parse(
+  const reading = parse(
     {
       url: resolvedPath,
       baseUrl: resolutionBase,
@@ -342,35 +359,26 @@ async function loadExternalDocument<S extends object, O extends ParserOptions<S>
     },
     context.$refs,
     context.options,
-  )
-    .then(() => {
-      markPhysicalExternalDocument(withoutHash, context);
-      return true;
-    })
-    .catch((error: unknown) => {
-      if (!context.options.continueOnError || !isHandledError(error)) {
-        throw error;
-      }
-
-      if (context.$refs._$refs[withoutHash]) {
-        markPhysicalExternalDocument(withoutHash, context);
-        error.source = url.safeDecodeURI(url.stripHash(path));
-        error.path = url.safePointerToPath(url.getHash(path));
-      }
-      return false;
-    });
-  context.documentLoads.set(withoutHash, load);
+  );
+  // parse can discover that a trailing-slash spelling aliases a file
+  // already loading. Both logical occurrences must await the same read.
+  const ref = context.$refs._get$Ref(withoutHash);
+  const key = ref?.path ?? withoutHash;
+  const shared = key === withoutHash ? undefined : context.documentLoads.get(key);
+  const load = reading.then(() => shared ?? noteDocument(ref, context));
+  context.documentLoads.set(key, load);
   return load;
 }
 
-/** Records only documents that were physically parsed, never canonical `$id` aliases. */
-function markPhysicalExternalDocument<S extends object, O extends ParserOptions<S>>(
-  documentPath: string,
+/** Record physical loads, leaving canonical schema IDs out of the inventory. */
+function noteDocument<S extends object, O extends ParserOptions<S>>(
+  ref: $Ref<S, O> | undefined,
   context: ResolveContext<S, O>,
 ) {
-  if (context.$refs._$refs[documentPath]) {
-    context.externalDocuments.add(documentPath);
+  if (ref && context.$refs._$refs[ref.path] === ref) {
+    context.externalDocuments.add(ref.path);
   }
+  return !isHandledError(ref?.value);
 }
 
 /**
@@ -438,10 +446,7 @@ async function crawlPhysicalOccurrence<S extends object, O extends ParserOptions
   }
 
   visitOccurrence(context, value, scopeBase, path);
-  const nextActiveObjects: ObjectChain = {
-    value,
-    ...(activeObjects ? { parent: activeObjects } : {}),
-  };
+  const nextActiveObjects: ObjectChain = { value, parent: activeObjects };
   const tasks: Promise<unknown>[] = [];
   if ($Ref.isExternal$Ref(value)) {
     const reference = value;
@@ -458,7 +463,7 @@ async function crawlPhysicalOccurrence<S extends object, O extends ParserOptions
   }
 
   tasks.push(
-    ...Object.keys(value).map(async (key) => {
+    visitChildren(value, context, (key) => {
       const childPath = Pointer.join(path, key);
       if (context.excludedPaths.has(childPath)) {
         return;
@@ -470,16 +475,13 @@ async function crawlPhysicalOccurrence<S extends object, O extends ParserOptions
       }
 
       const child = value[key];
-      if (isPhysicalPathExcluded(childPath, child, context)) {
+      if (isPhysicalPathExcluded(childPath, child, context) || !isObject(child) || ArrayBuffer.isView(child)) {
         return;
       }
 
       const childLegacyIdScope = getSchemaIdMode(child, legacyIdScope);
-      const childScopeBase =
-        dynamicIdScope && isObject(child) && !ArrayBuffer.isView(child)
-          ? getSchemaBasePath(scopeBase, child, childLegacyIdScope)
-          : scopeBase;
-      await crawlPhysicalOccurrence(
+      const childScopeBase = dynamicIdScope ? getSchemaBasePath(scopeBase, child, childLegacyIdScope) : scopeBase;
+      return crawlPhysicalOccurrence(
         child,
         childPath,
         childScopeBase,
@@ -512,7 +514,7 @@ function markExcludedOrigins<S extends object, O extends ParserOptions<S>>(
   target: LocatedValue,
   context: ResolveContext<S, O>,
 ) {
-  for (const path of target.originPaths || [target.path]) {
+  for (const path of target.originPaths ?? [target.path]) {
     context.excludedPaths.add(normalizePhysicalPath(path));
   }
 }
@@ -522,28 +524,21 @@ function markExcludedChildOrigins<S extends object, O extends ParserOptions<S>>(
   key: string,
   context: ResolveContext<S, O>,
 ) {
-  markExcludedOrigins(
-    {
-      ...parent,
-      path: Pointer.join(parent.path, key),
-      originPaths: (parent.originPaths || [parent.path]).map((path) => Pointer.join(path, key)),
-    },
-    context,
-  );
+  for (const path of parent.originPaths ?? [parent.path]) {
+    context.excludedPaths.add(Pointer.join(path, key));
+  }
 }
 
 function normalizePhysicalPath(path: string) {
-  const documentPath = url.stripHash(path);
-  const hash = url.getHash(path) || "#";
-  return documentPath + hash;
+  return path.includes("#") ? path : path + "#";
 }
 
 /** Selects a fragment without following its final reference. */
 async function selectTarget<S extends object, O extends ParserOptions<S>>(
   resolvedPath: string,
-  pathFromRoot: string,
   context: ResolveContext<S, O>,
-  activeReferences: ReferenceChain | undefined,
+  activeReferences: ReferenceChain,
+  steps: LookupSteps,
 ): Promise<LocatedValue | PendingAlias | undefined> {
   const documentPath = url.stripHash(resolvedPath);
   const ref = context.$refs._get$Ref(documentPath);
@@ -558,15 +553,14 @@ async function selectTarget<S extends object, O extends ParserOptions<S>>(
   let current: LocatedValue = {
     value: ref.value,
     path: physicalPath,
-    originPaths: [physicalPath],
     scopeBase: ref.path,
     dynamicIdScope: ref.dynamicIdScope,
     legacyIdScope: ref.legacyIdScope,
   };
-  const isAlias = context.$refs._aliases[documentPath] === ref;
+  const isAlias = context.$refs._aliases[ref.path] === ref;
   if (current.dynamicIdScope && !isAlias) {
     current.legacyIdScope = getSchemaIdMode(current.value, current.legacyIdScope);
-    current.scopeBase = getSchemaBasePath(current.scopeBase, current.value);
+    current.scopeBase = getSchemaBasePath(current.scopeBase, current.value, undefined, context.$refs);
   }
 
   let tokens: string[];
@@ -575,19 +569,21 @@ async function selectTarget<S extends object, O extends ParserOptions<S>>(
   } catch {
     return;
   }
+  context.$refs._limits.check();
+  steps.pointer(resolvedPath, tokens);
 
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
-    const followed = await followIntermediateReferences(current, token, pathFromRoot, context, activeReferences);
+    const followed = await followIntermediateReferences(current, token, context, activeReferences, steps);
     if (!followed || followed instanceof PendingAlias) {
       return followed;
     }
     current = followed;
 
     let child = locateChild(current, token);
-    if (!child || child.value === undefined || (child.value === null && index === tokens.length - 1)) {
+    if (child?.value === undefined) {
       child = undefined;
-      for (const { key, end } of slashKeys(current.value, tokens, index)) {
+      for (const { key, end } of slashKeys(current.value, tokens, index, steps)) {
         const joinedChild = locateChild(current, key);
         if (joinedChild?.value !== undefined) {
           child = joinedChild;
@@ -595,13 +591,8 @@ async function selectTarget<S extends object, O extends ParserOptions<S>>(
           break;
         }
       }
-
       if (!child) {
-        const nullChild = locateChild(current, token);
-        if (!nullChild || nullChild.value !== null) {
-          return;
-        }
-        child = nullChild;
+        return;
       }
     }
     current = child;
@@ -614,74 +605,53 @@ async function selectTarget<S extends object, O extends ParserOptions<S>>(
 async function followIntermediateReferences<S extends object, O extends ParserOptions<S>>(
   initial: LocatedValue,
   nextToken: string,
-  pathFromRoot: string,
   context: ResolveContext<S, O>,
-  activeReferences: ReferenceChain | undefined,
+  activeReferences: ReferenceChain,
+  steps: LookupSteps,
 ): Promise<LocatedValue | PendingAlias | undefined> {
   let current = initial;
   let referenceChain = activeReferences;
 
   while ($Ref.isAllowed$Ref(current.value, context.options)) {
     const reference = current.value;
-    const referenceLocation = current.referenceLocation || current;
-    ensureLocationMetadata(referenceLocation);
-    const external = $Ref.isExternal$Ref(reference);
-    const resolutionBase =
-      external && context.options.dereference?.externalReferenceResolution === "root"
-        ? url.cwd()
-        : referenceLocation.dynamicIdScope
-          ? referenceLocation.scopeBase
-          : referenceLocation.path;
-    const resolvedPath = resolveReferencePath(
-      resolutionBase,
-      reference.$ref,
-      referenceLocation.path,
-      context.$refs,
-      context.options,
-    );
-    if (!resolvedPath) {
-      return;
-    }
-    if (hasReference(referenceChain, resolvedPath)) {
+    steps.add(Math.floor(Object.keys(reference).length / 64));
+    const followed = await followReference(current, reference, referenceChain, context, steps);
+    if (followed === "circular") {
       return $Ref.isExtended$Ref(reference) ? current : undefined;
     }
-    assertReferenceDepth(referenceChain, referenceLocation.path, context.options);
-
-    if (
-      external &&
-      !(await loadExternalDocument(reference, resolvedPath, resolutionBase, referenceLocation.path, context))
-    ) {
-      return;
-    }
-
-    const nextReferenceChain: ReferenceChain = {
-      path: resolvedPath,
-      depth: (referenceChain?.depth ?? 0) + 1,
-      ...(referenceChain ? { parent: referenceChain } : {}),
-    };
-    const target = await selectTarget(resolvedPath, pathFromRoot, context, nextReferenceChain);
-    if (!target || target instanceof PendingAlias) {
-      return target;
+    if (!followed || followed instanceof PendingAlias) {
+      return followed;
     }
 
     // Match Pointer.resolve when the next token selects a sibling of a scalar reference.
-    if (!isObject(target.value) && Object.hasOwn(reference, nextToken)) {
+    if (!isObject(followed.target.value) && Object.hasOwn(reference, nextToken)) {
       return current;
     }
-    current = mergeReferenceOccurrence(current, target, context.options.dereference?.mergeKeys ?? true);
-    referenceChain = nextReferenceChain;
+    current = mergeReferenceOccurrence(current, followed.target, context);
+    referenceChain = followed.chain;
   }
 
   return current;
 }
 
 /** Builds the same effective value as dereference, retaining a URI origin for every child. */
-function mergeReferenceOccurrence(source: LocatedValue, target: LocatedValue, mergeKeys: boolean): LocatedValue {
+function mergeReferenceOccurrence<S extends object, O extends ParserOptions<S>>(
+  source: LocatedValue,
+  target: LocatedValue,
+  context: ResolveContext<S, O>,
+): LocatedValue {
   if (!hasObjectValue(source) || !$Ref.isExtended$Ref(source.value) || !hasObjectValue(target)) {
     return target;
   }
 
-  return mergeLocatedObjects(target, source, mergeKeys, true, undefined);
+  return mergeLocatedObjects(
+    target,
+    source,
+    context.options.dereference?.mergeKeys ?? true,
+    true,
+    undefined,
+    context.$refs._limits.merges,
+  );
 }
 
 function mergeLocatedObjects(
@@ -689,7 +659,8 @@ function mergeLocatedObjects(
   source: LocatedObject,
   mergeKeys: boolean,
   ignoreSourceRef: boolean,
-  activeMerges: MergeChain | undefined,
+  activeMerges: MergeChain<LocatedValue> | undefined,
+  budget: Budget,
 ): LocatedValue {
   const targetObject = target.value;
   const sourceObject = source.value;
@@ -698,8 +669,7 @@ function mergeLocatedObjects(
     return existing;
   }
 
-  const output: Record<string, unknown> | unknown[] =
-    !ignoreSourceRef && Array.isArray(target.value) ? new Array<unknown>(target.value.length) : {};
+  const output: Record<string, unknown> = {};
   const children = new Map<string, LocatedValue | DeferredChild>();
   const merged: LocatedValue = {
     value: output,
@@ -709,23 +679,25 @@ function mergeLocatedObjects(
     dynamicIdScope: target.dynamicIdScope,
     legacyIdScope: target.legacyIdScope,
     children,
-    resolveMetadata() {
-      ensureLocationMetadata(target);
-      merged.scopeBase = target.scopeBase;
-      merged.dynamicIdScope = target.dynamicIdScope;
-      merged.legacyIdScope = target.legacyIdScope;
-    },
+    metadataSource: target,
   };
-  const nextActiveMerges: MergeChain = {
+  const nextActiveMerges: MergeChain<LocatedValue> = {
     target: targetObject,
     source: sourceObject,
     value: merged,
-    ...(activeMerges ? { parent: activeMerges } : {}),
+    parent: activeMerges,
   };
 
-  const sourceKeys = new Set(Object.keys(sourceObject).filter((key) => !(ignoreSourceRef && key === "$ref")));
+  const sourceKeys = new Set(Object.keys(sourceObject));
+  if (ignoreSourceRef) {
+    sourceKeys.delete("$ref");
+  }
   const targetKeys = new Set(Object.keys(targetObject));
-  const keys = new Set([...sourceKeys, ...targetKeys]);
+  const keys = new Set(sourceKeys);
+  for (const key of targetKeys) {
+    keys.add(key);
+  }
+  budget.add(keys.size);
   for (const key of keys) {
     const resolveChild = () => {
       const sourceChild = sourceKeys.has(key) ? locateChild(source, key) : undefined;
@@ -736,8 +708,8 @@ function mergeLocatedObjects(
       } else if (targetKeys.has(key) && mergeKeys && hasObjectValue(sourceChild) && !Array.isArray(sourceChild.value)) {
         const targetChild = locateChild(target, key);
         child =
-          targetChild && hasObjectValue(targetChild)
-            ? mergeLocatedObjects(targetChild, sourceChild, true, false, nextActiveMerges)
+          targetChild && hasObjectValue(targetChild) && !Array.isArray(targetChild.value)
+            ? mergeLocatedObjects(targetChild, sourceChild, true, false, nextActiveMerges, budget)
             : sourceChild;
       } else {
         child = sourceChild;
@@ -766,24 +738,13 @@ function mergeLocatedObjects(
   return merged;
 }
 
-function findActiveMerge(chain: MergeChain | undefined, target: object, source: object) {
-  for (let current = chain; current; current = current.parent) {
-    if (current.target === target && current.source === source) {
-      return current.value;
-    }
-  }
-  return undefined;
-}
-
 function locateChild(parent: LocatedValue, key: string): LocatedValue | undefined {
   if (parent.children) {
     const child = parent.children.get(key);
     if (!child || !("resolve" in child)) {
       return child;
     }
-    const resolved = child.resolve();
-    parent.children.set(key, resolved);
-    return resolved;
+    return child.resolve();
   }
 
   const value = parent.value;
@@ -795,36 +756,44 @@ function locateChild(parent: LocatedValue, key: string): LocatedValue | undefine
 }
 
 function locateChildValue(parent: LocatedValue, key: string, childValue: unknown): LocatedValue {
-  const child: LocatedValue = {
+  return {
     value: childValue,
     path: Pointer.join(parent.path, key),
-    originPaths: (parent.originPaths || [parent.path]).map((path) => Pointer.join(path, key)),
+    originPaths: parent.originPaths?.map((path) => Pointer.join(path, key)),
     scopeBase: parent.scopeBase,
     dynamicIdScope: parent.dynamicIdScope,
     legacyIdScope: parent.legacyIdScope,
     owner: parent,
-    resolveMetadata() {
-      ensureLocationMetadata(parent);
-      const childLegacyIdScope = getSchemaIdMode(childValue, parent.legacyIdScope);
-      child.legacyIdScope = childLegacyIdScope;
-      child.scopeBase =
-        parent.dynamicIdScope && isObject(childValue) && !ArrayBuffer.isView(childValue)
-          ? getSchemaBasePath(parent.scopeBase, childValue, childLegacyIdScope)
-          : parent.scopeBase;
-    },
+    metadataSource: parent,
   };
-  return child;
 }
 
 function mergeOriginPaths(target: LocatedValue, source: LocatedValue) {
-  return [...new Set([...(target.originPaths || [target.path]), ...(source.originPaths || [source.path])])];
+  const paths = new Set(target.originPaths ?? [target.path]);
+  for (const path of source.originPaths ?? [source.path]) {
+    paths.add(path);
+  }
+  return [...paths];
 }
 
-function ensureLocationMetadata(value: LocatedValue) {
-  const resolveMetadata = value.resolveMetadata;
-  if (resolveMetadata) {
-    delete value.resolveMetadata;
-    resolveMetadata();
+/** Resolve identifiers only after the matcher has accepted the occurrence. */
+function ensureLocationMetadata(location: LocatedValue) {
+  const source = location.metadataSource;
+  if (!source) {
+    return;
+  }
+  location.metadataSource = undefined;
+  ensureLocationMetadata(source);
+  location.dynamicIdScope = source.dynamicIdScope;
+  location.scopeBase = source.scopeBase;
+  location.legacyIdScope = source.legacyIdScope;
+  // A merge inherits the target's scope. An authored child may introduce its own.
+  if (location.owner) {
+    const child = location.value;
+    location.legacyIdScope = getSchemaIdMode(child, source.legacyIdScope);
+    if (source.dynamicIdScope && isObject(child) && !ArrayBuffer.isView(child)) {
+      location.scopeBase = getSchemaBasePath(source.scopeBase, child, location.legacyIdScope);
+    }
   }
 }
 
@@ -870,30 +839,6 @@ function hasReference(chain: ReferenceChain | undefined, path: string) {
     }
   }
   return false;
-}
-
-function assertReferenceDepth<S extends object>(
-  chain: ReferenceChain | undefined,
-  path: string,
-  options: ParserOptions<S>,
-) {
-  const maxDepth = options.dereference?.maxDepth ?? 500;
-  if ((chain?.depth ?? 0) >= maxDepth) {
-    throw new RangeError(
-      `Maximum dereference depth (${maxDepth}) exceeded at ${path}. ` +
-        "This likely indicates an extremely deep or recursive schema. " +
-        "You can increase this limit with the dereference.maxDepth option.",
-    );
-  }
-}
-
-function defineDataProperty(object: object, key: string, value: unknown) {
-  Object.defineProperty(object, key, {
-    value,
-    enumerable: true,
-    configurable: true,
-    writable: true,
-  });
 }
 
 function defineLazyProperty(object: object, key: string, get: () => unknown) {

@@ -86,6 +86,25 @@ describe("mutateInputSchema: false", () => {
   });
 });
 
+it.each(["bundle", "dereference"] as const)("%s honors overridden loaders without cloning twice", async (method) => {
+  const parser = new $RefParser();
+  const resolve = vi.spyOn(parser, "resolve");
+  const parse = vi.spyOn(parser, "parse");
+  const clone = vi.spyOn(globalThis, "structuredClone");
+  try {
+    const source = { title: "Input" };
+    await parser[method](source, { mutateInputSchema: false });
+    expect(resolve).toHaveBeenCalledOnce();
+    expect(parse).toHaveBeenCalledOnce();
+    expect(clone).toHaveBeenCalledExactlyOnceWith(source);
+    expect(parser.schema).not.toBe(source);
+  } finally {
+    clone.mockRestore();
+    resolve.mockRestore();
+    parse.mockRestore();
+  }
+});
+
 describe("option normalization errors", () => {
   it("reports non-Error exceptions as callback errors, retaining the original cause", async () => {
     const options = {

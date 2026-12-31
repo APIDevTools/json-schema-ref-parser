@@ -1,3 +1,4 @@
+import fileResolver from "./resolvers/file.js";
 import * as url from "./util/url.js";
 import { getSchemaIdMode, registerSchemaResources, usesDynamicIdScope } from "./util/schema-resources.js";
 import { filter, all, sort, run, type FileMetadata } from "./util/plugins.js";
@@ -8,8 +9,10 @@ import {
   UnmatchedResolverError,
   getErrorMessage,
   isHandledError,
+  isRecoverableError,
 } from "./util/errors.js";
 import type $Refs from "./refs.js";
+import type $Ref from "./ref.js";
 import type { ParserOptions } from "./options.js";
 import type { JSONSchema, ResolvedFileInfo } from "./types/index.js";
 
@@ -23,6 +26,27 @@ export interface ParseTarget {
   unmatched: Map<string, string>;
 }
 
+/** Register in-memory and loaded documents with the same identifier and origin rules. */
+export function registerDocument<S extends object>(
+  ref: $Ref<S>,
+  value: unknown,
+  options: ParserOptions<S>,
+  hasRetrievalPath = true,
+) {
+  ref.value = value;
+  ref.dynamicIdScope = usesDynamicIdScope(value);
+  ref.legacyIdScope = getSchemaIdMode(value);
+  registerSchemaResources(
+    ref.$refs,
+    ref.path,
+    value,
+    ref.pathType,
+    ref.dynamicIdScope,
+    options.trustedSchemaIds,
+    hasRetrievalPath,
+  );
+}
+
 /**
  * Reads and parses the specified file path or URL.
  */
@@ -31,80 +55,76 @@ async function parse<S extends object = JSONSchema, O extends ParserOptions<S> =
   $refs: $Refs<S, O>,
   options: O,
 ) {
-  let path = typeof target === "string" ? target : target.url;
-  const baseUrl = typeof target === "string" ? undefined : target.baseUrl;
-  let reference = typeof target === "string" ? undefined : target.reference;
-
-  // Remove the URL fragment, if any
-  const hashIndex = path.indexOf("#");
-  let hash = "";
-  if (hashIndex >= 0) {
-    hash = path.substring(hashIndex);
-    // Remove the URL fragment, if any
-    path = path.substring(0, hashIndex);
-  }
-  if (reference) {
-    const referenceHashIndex = reference.indexOf("#");
-    if (referenceHashIndex >= 0) {
-      reference = reference.substring(0, referenceHashIndex);
-    }
-  }
-
-  // Add a new $Ref for this file, even though we don't have the value yet.
-  // This ensures that we don't simultaneously read & parse the same file multiple times
+  const external = typeof target !== "string";
+  const uri = external ? target.url : target;
+  const path = url.stripHash(uri);
+  // Register before the first await so concurrent references share one load.
   const $ref = $refs._add(path);
-
-  // This "file object" will be passed to all resolvers and parsers.
-  const file = {
+  const file: FileMetadata = {
     url: path,
-    hash,
+    hash: uri.slice(path.length),
     extension: url.getExtension(path),
-    ...(reference !== undefined ? { reference } : {}),
-    ...(baseUrl !== undefined ? { baseUrl } : {}),
-  } satisfies FileMetadata;
+    ...(external && { reference: url.stripHash(target.reference), baseUrl: target.baseUrl }),
+  };
 
   // Read the file and then parse the data
   try {
     const resolvers = filter(all(options.resolve), "canRead", file, $refs);
-    if (!resolvers.length && typeof target !== "string") {
+    if (!resolvers.length && external) {
       // Another document may declare this URI as its $id. A pending physical
       // document would prevent _addAlias from registering that resource.
       delete $refs._$refs[path];
       target.unmatched.set(path, target.sourcePath);
       return;
     }
-    const resolver = await readFile<S, O>(file, options, $refs, resolvers);
-    $ref.pathType = resolver.plugin.name;
-    const resolvedFile = Object.assign(file, { data: resolver.result });
+    // The file resolver accepts a trailing slash on a filename. Resolve
+    // children beside the actual file, and share both spellings in the cache.
+    if (
+      path.endsWith("/") &&
+      path.length > 1 &&
+      path.at(-2) !== "/" &&
+      resolvers.length === 1 &&
+      resolvers[0].read === fileResolver.read
+    ) {
+      const filePath = path.slice(0, -1);
+      const existing = $refs._$refs[filePath];
+      delete $refs._$refs[path];
+      $refs._aliases[path] = existing ?? $ref;
+      if (existing) {
+        return;
+      }
+      $refs._$refs[filePath] = $ref;
+      $ref.path = file.url = filePath;
+      file.extension = url.getExtension(filePath);
+    }
+    const limits = $refs._limits;
+    const load = async () => {
+      const resolver = await limits.waitFor(() => readFile<S, O>(file, options, $refs, resolvers));
+      if (external) {
+        limits.addData(resolver.result);
+      }
+      $ref.pathType = resolver.plugin.name;
+      const resolvedFile = Object.assign(file, { data: resolver.result });
 
-    const parser = await parseFile<S, O>(resolvedFile, options, $refs);
-    $ref.value = parser.result;
-    $ref.dynamicIdScope = usesDynamicIdScope($ref.value);
-    $ref.legacyIdScope = getSchemaIdMode($ref.value);
-    registerSchemaResources($refs, $ref.path, $ref.value, $ref.pathType, $ref.dynamicIdScope);
-
-    return parser.result;
+      const parser = await limits.waitFor(() => parseFile<S, O>(resolvedFile, options, $refs));
+      registerDocument<S>($ref, parser.result, options);
+      return parser.result;
+    };
+    return await (external ? limits.loadExternal(load) : load());
   } catch (err) {
     if (isHandledError(err)) {
       $ref.value = err;
     }
-
+    if (external && options.continueOnError && isRecoverableError(err)) {
+      // A later pointer lookup collects the error at the referring location.
+      err.source = url.safeDecodeURI(url.stripHash(target.sourcePath));
+      err.path = url.safePointerToPath(url.getHash(target.sourcePath));
+      return;
+    }
     throw err;
   }
 }
 
-/**
- * Reads the given file, using the configured resolver plugins
- *
- * @param file           - An object containing information about the referenced file
- * @param file.url       - The full URL of the referenced file
- * @param file.extension - The lowercased file extension (e.g. ".txt", ".html", etc.)
- * @param options
- * @param $refs
- * @param resolvers      - The resolvers that matched the file
- * @returns
- * The promise resolves with the raw file contents and the resolver that was used.
- */
 async function readFile<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
   file: FileMetadata,
   options: O,
@@ -133,19 +153,6 @@ async function readFile<S extends object = JSONSchema, O extends ParserOptions<S
   }
 }
 
-/**
- * Parses the given file's contents, using the configured parser plugins.
- *
- * @param file           - An object containing information about the referenced file
- * @param file.url       - The full URL of the referenced file
- * @param file.extension - The lowercased file extension (e.g. ".txt", ".html", etc.)
- * @param file.data      - The file contents. This will be whatever data type was returned by the resolver
- * @param options
- * @param $refs
- *
- * @returns
- * The promise resolves with the parsed file contents and the parser that was used.
- */
 async function parseFile<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
   file: ResolvedFileInfo,
   options: O,
@@ -160,42 +167,34 @@ async function parseFile<S extends object = JSONSchema, O extends ParserOptions<
 
   // Run the parsers, in order, until one of them succeeds
   sort(parsers);
-  try {
-    const parser = await run(parsers, "parse", file, $refs);
-    if (!parser.plugin.allowEmpty && isEmpty(parser.result)) {
-      throw new SyntaxError(`Error parsing "${file.url}" as ${parser.plugin.name}. \nParsed value is empty`);
-    } else {
-      return parser;
-    }
-  } catch (err) {
+  const parser = await run(parsers, "parse", file, $refs).catch((err: unknown) => {
     if (!err && options.continueOnError) {
-      // No resolver could be matched
       throw new UnmatchedParserError(file.url);
-    } else if (getErrorMessage(err)?.startsWith("Error parsing")) {
-      throw err;
-    } else if (!err || typeof err !== "object" || !("error" in err)) {
-      throw new SyntaxError(`Unable to parse ${file.url}`, { cause: err });
-    } else if (err.error instanceof ParserError) {
-      throw err.error;
-    } else {
-      throw new ParserError(getErrorMessage(err.error) ?? String(err.error), file.url, { cause: err.error });
     }
+    if (!err || typeof err !== "object" || !("error" in err)) {
+      throw new SyntaxError(`Unable to parse ${file.url}`, { cause: err });
+    }
+    if (err.error instanceof ParserError) {
+      throw err.error;
+    }
+    throw new ParserError(getErrorMessage(err.error) ?? String(err.error), file.url, { cause: err.error });
+  });
+  if (!parser.plugin.allowEmpty && isEmpty(parser.result)) {
+    throw new SyntaxError(`Error parsing "${file.url}" as ${parser.plugin.name}. \nParsed value is empty`);
   }
+  return parser;
 }
 
-/**
- * Determines whether the parsed value is "empty".
- *
- * @param value
- * @returns
- */
 function isEmpty(value: unknown) {
+  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+    return value.byteLength === 0;
+  }
   return (
     value === undefined ||
     value === null ||
     (typeof value === "object" && Object.keys(value).length === 0) ||
-    (typeof value === "string" && value.trim().length === 0) ||
-    (Buffer.isBuffer(value) && value.length === 0)
+    (typeof value === "string" && value.trim().length === 0)
   );
 }
+
 export default parse;

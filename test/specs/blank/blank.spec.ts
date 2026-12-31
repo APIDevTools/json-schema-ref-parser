@@ -1,50 +1,39 @@
-import { assert, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
 import parsedSchema from "./parsed.js";
 import dereferencedSchema from "./dereferenced.js";
 
-type BlankSchema = Omit<typeof dereferencedSchema, "binary"> & { binary: Buffer };
-
 describe("Blank files", () => {
   describe("main file", () => {
     it("should throw an error for a blank YAML file", async () => {
-      try {
-        await $RefParser.parse(path.rel("test/specs/blank/files/blank.yaml"));
-        helper.shouldNotGetCalled();
-      } catch (err) {
-        assert.instanceOf(err, SyntaxError);
-        expect(err.message).to.contain("blank/files/blank.yaml");
-        expect(err.message).to.contain("is not a valid JSON Schema");
-      }
+      const err = await helper.rejection($RefParser.parse(path.rel("test/specs/blank/files/blank.yaml")), SyntaxError);
+      expect(err.message).to.contain("blank/files/blank.yaml");
+      expect(err.message).to.contain("is not a valid JSON Schema");
     });
 
     it('should throw a different error if "parse.yaml.allowEmpty" is disabled', async () => {
-      try {
-        await $RefParser.parse(path.rel("test/specs/blank/files/blank.yaml"), {
+      const err = await helper.rejection(
+        $RefParser.parse(path.rel("test/specs/blank/files/blank.yaml"), {
           parse: { yaml: { allowEmpty: false } },
-        });
-        helper.shouldNotGetCalled();
-      } catch (err) {
-        assert.instanceOf(err, SyntaxError);
-        expect(err.message).to.contain("Error parsing ");
-        expect(err.message).to.contain("blank/files/blank.yaml");
-        expect(err.message).to.contain("Parsed value is empty");
-      }
+        }),
+        SyntaxError,
+      );
+      expect(err.message).to.contain("Error parsing ");
+      expect(err.message).to.contain("blank/files/blank.yaml");
+      expect(err.message).to.contain("Parsed value is empty");
     });
 
     it("should throw an error for a blank JSON file", async () => {
-      try {
-        await $RefParser.parse(path.rel("test/specs/blank/files/blank.json"), {
+      const err = await helper.rejection(
+        $RefParser.parse(path.rel("test/specs/blank/files/blank.json"), {
           parse: { json: { allowEmpty: false } },
-        });
-        helper.shouldNotGetCalled();
-      } catch (err) {
-        assert.instanceOf(err, SyntaxError);
-        expect(err.message).to.contain("Error parsing ");
-        expect(err.message).to.contain("blank/files/blank.json");
-      }
+        }),
+        SyntaxError,
+      );
+      expect(err.message).to.contain("Error parsing ");
+      expect(err.message).to.contain("blank/files/blank.json");
     });
   });
 
@@ -74,27 +63,25 @@ describe("Blank files", () => {
     );
 
     it("should dereference successfully", async () => {
-      const schema = await $RefParser.dereference<BlankSchema>(path.rel("test/specs/blank/blank.yaml"));
-      expect({ ...schema, binary: helper.convertNodeBuffersToPOJOs(schema.binary) }).to.deep.equal(dereferencedSchema);
+      const schema = await $RefParser.dereference(path.rel("test/specs/blank/blank.yaml"));
+      expect(schema).to.deep.equal(dereferencedSchema);
     });
 
     it("should bundle successfully", async () => {
-      const schema = await $RefParser.bundle<BlankSchema>(path.rel("test/specs/blank/blank.yaml"));
-      expect({ ...schema, binary: helper.convertNodeBuffersToPOJOs(schema.binary) }).to.deep.equal(dereferencedSchema);
+      const schema = await $RefParser.bundle(path.rel("test/specs/blank/blank.yaml"));
+      expect(schema).to.deep.equal(dereferencedSchema);
     });
 
     it('should throw an error if "allowEmpty" is disabled', async () => {
-      try {
-        await $RefParser.dereference(path.rel("test/specs/blank/blank.yaml"), {
+      const err = await helper.rejection(
+        $RefParser.dereference(path.rel("test/specs/blank/blank.yaml"), {
           parse: { binary: { allowEmpty: false } },
-        });
-        helper.shouldNotGetCalled();
-      } catch (err) {
-        assert.instanceOf(err, SyntaxError);
-        expect(err.message).to.contain("Error parsing ");
-        expect(err.message).to.contain("blank/files/blank.png");
-        expect(err.message).to.contain("Parsed value is empty");
-      }
+        }),
+        SyntaxError,
+      );
+      expect(err.message).to.contain("Error parsing ");
+      expect(err.message).to.contain("blank/files/blank.png");
+      expect(err.message).to.contain("Parsed value is empty");
     });
   });
 });

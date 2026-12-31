@@ -242,6 +242,19 @@ describe.skipIf(isBrowser)("HTTP request security", () => {
     expect(res.destroyed).toBe(true);
   });
 
+  it("limits both the compressed input and the decoded response", async () => {
+    for (const plain of [Buffer.from("{}"), Buffer.from(JSON.stringify({ title: "x".repeat(128) }))]) {
+      const zipped = gzipSync(plain);
+      const maxContentLength = Math.min(plain.length, zipped.length);
+      const res = fakeResponse(200, { "content-encoding": "gzip" }, zipped);
+      mockRequestOnce(res);
+      await expect(
+        $RefParser.parse("https://schemas.example/item.json", { resolve: { http: { maxContentLength } } }),
+      ).rejects.toThrow(`Response body exceeds the maxContentLength of ${maxContentLength} bytes`);
+      expect(res.destroyed).toBe(true);
+    }
+  });
+
   it("follows redirects regardless of content-encoding", async () => {
     mockRequestOnce(fakeResponse(302, { location: "/target.json", "content-encoding": "br, br, br" }));
     mockRequestOnce(jsonResponse({ type: "string" }));
@@ -270,6 +283,33 @@ describe.skipIf(isBrowser)("HTTP request security", () => {
     ).rejects.toThrow("Response body exceeds the maxContentLength of 10 bytes");
 
     expect(res.destroyed).toBe(true);
+  });
+
+  it.each(["pinned", "fetch"])("copies fragmented %s responses without retaining every chunk", async (transport) => {
+    const schema = { title: "Schema 例", type: "string" };
+    const bytes = Buffer.from(JSON.stringify(schema));
+    const chunks = Array.from(bytes, (byte) => Buffer.from([byte]));
+    if (transport === "pinned") {
+      mockRequestOnce(fakeResponse(200, {}, Readable.from(chunks)));
+    } else {
+      const body = new ReadableStream({
+        start(controller) {
+          for (const chunk of chunks) {
+            controller.enqueue(chunk);
+          }
+          controller.close();
+        },
+      });
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(body));
+    }
+
+    const concat = vi.spyOn(Buffer, "concat");
+    const result = await $RefParser.parse("https://schemas.example/item.json", {
+      resolve: { http: { safeUrlResolver: transport === "pinned", maxContentLength: bytes.length } },
+    });
+    expect(result).toEqual(schema);
+    // The collector must consume the fragments as they arrive, even at the exact byte limit.
+    expect(concat.mock.calls.some(([parts]) => parts.length === chunks.length)).toBe(false);
   });
 
   it("stops reading a body above maxContentLength", async () => {

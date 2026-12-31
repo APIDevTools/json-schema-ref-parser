@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import $RefParser from "../../../lib/index.js";
-import type { FileInfo, ParserOptions } from "../../../lib/index.js";
+import $RefParser, { type FileInfo, type ParserOptions } from "../../../lib/index.js";
 
 const root = "mem://schemas/root.json";
 const external = "mem://schemas/external.json";
@@ -94,6 +93,19 @@ describe("canonical $id aliases declared by concurrent external loads (#444)", (
         expect(reads).toEqual([external, next]);
         expect(checks).toEqual([canonical, external, next]);
       });
+
+      it.each(["urn:absent", "mem://schemas/missing"])(
+        "keeps the error location for %s with a literal percent in the source",
+        async (ref) => {
+          const { options } = memory({}, withMatcher);
+          const source = "mem://schemas/100%/root.json";
+          await expect(
+            $RefParser.dereference(source, { use: { $ref: ref } }, { ...options, continueOnError: true }),
+          ).rejects.toMatchObject({
+            errors: [{ source, path: ["use"] }],
+          });
+        },
+      );
 
       it("reports a genuinely unmatched URI after all documents load", async () => {
         const { options } = memory({ [external]: { type: "string" } }, withMatcher);

@@ -1,5 +1,4 @@
-import { describe, it } from "vitest";
-import { expect } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import path from "../../utils/path.js";
 import dereferencedSchema from "./dereferenced.js";
@@ -14,8 +13,6 @@ describe("Schema with direct circular (recursive) external $refs", () => {
     expect(parser.$refs.paths()).to.deep.equal([
       path.abs("test/specs/circular-external-direct/circular-external-direct-root.yaml"),
     ]);
-    // The "circular" flag should NOT be set
-    // (it only gets set by `dereference`)
     expect(parser.$refs.circular).to.equal(false);
   });
 
@@ -26,7 +23,6 @@ describe("Schema with direct circular (recursive) external $refs", () => {
     );
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(dereferencedSchema);
-    // The "circular" flag should be set
     expect(parser.$refs.circular).to.equal(false);
   });
 });

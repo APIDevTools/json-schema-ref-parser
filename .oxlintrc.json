@@ -12,7 +12,7 @@
     "serviceworker": true,
     "worker": true
   },
-  "ignorePatterns": [".lintstagedrc.js", "**/dist/**/*", "public/js/*", "dist/**/*", "coverage/**/*"],
+  "ignorePatterns": ["**/dist/**/*", "coverage/**/*"],
   "rules": {
     "constructor-super": "error",
     "for-direction": "error",

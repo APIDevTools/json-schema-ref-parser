@@ -1,13 +1,8 @@
-function makeNext(): (callback: () => void) => void {
-  if (typeof process === "object" && typeof process.nextTick === "function") {
-    return process.nextTick;
-  } else if (typeof setImmediate === "function") {
-    return setImmediate;
-  } else {
-    return function next(f: () => void) {
-      setTimeout(f, 0);
-    };
-  }
-}
+const next: (callback: () => void) => void =
+  typeof process !== "undefined" && typeof process.nextTick === "function"
+    ? process.nextTick
+    : typeof setImmediate === "function"
+      ? setImmediate
+      : (callback) => setTimeout(callback, 0);
 
-export default makeNext();
+export default next;

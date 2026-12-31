@@ -1,66 +1,36 @@
-import { afterAll, beforeAll, describe, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import $RefParser, { JSONParserError } from "../../../lib/index.js";
 import path from "../../utils/path.js";
 
-import { expect, vi } from "vitest";
-import helper from "../../utils/helper";
-
-describe.skipIf(process.env.BROWSER)("Schemas with imports in relative and absolute locations work", () => {
-  describe("Schemas with relative imports that should be resolved from the root", () => {
-    beforeAll(() => {
-      vi.spyOn(process, "cwd").mockImplementation(() => {
-        return __dirname;
-      });
-    });
-    afterAll(() => {
-      vi.restoreAllMocks();
-    });
-    it("should not parse successfully when set to resolve relative (default)", async () => {
-      const parser = new $RefParser();
-      try {
-        await parser.dereference(path.rel("schemas/accountList.json"));
-        helper.shouldNotGetCalled();
-      } catch (err) {
-        expect(err).to.be.an.instanceOf(JSONParserError);
-      }
-    });
-
-    it("should parse successfully when set to resolve relative (default)", async () => {
-      const parser = new $RefParser();
-      const schema = await parser.dereference(path.rel("schemas/accountList.json"), {
-        dereference: { externalReferenceResolution: "root" },
-      });
-      expect(schema).to.eql(parser.schema);
-    });
+describe.skipIf(typeof window !== "undefined")("Relative file references", () => {
+  beforeEach(() => {
+    vi.spyOn(process, "cwd").mockReturnValue(import.meta.dirname);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
-  describe("Schemas with relative imports that should be resolved relatively", () => {
-    beforeAll(() => {
-      vi.spyOn(process, "cwd").mockImplementation(() => {
-        return __dirname;
-      });
+  it.each([
+    ["schemas", "root"],
+    ["schemas-relative", "relative"],
+  ] as const)("resolves %s imports from %s", async (directory, mode) => {
+    const parser = new $RefParser();
+    const schema = await parser.dereference(path.rel(`${directory}/accountList.json`), {
+      dereference: { externalReferenceResolution: mode },
     });
-    afterAll(() => {
-      vi.restoreAllMocks();
-    });
-    it("should parse successfully when set to resolve relative (default)", async () => {
-      const parser = new $RefParser();
-      const schema = await parser.dereference(path.rel("schemas-relative/accountList.json"), {
-        dereference: { externalReferenceResolution: "relative" },
-      });
-      expect(schema).to.eql(parser.schema);
-    });
+    expect(schema).toBe(parser.schema);
+    expect(schema).toHaveProperty("properties.data.items.properties.accountOwner.title", "User");
+  });
 
-    it("should not parse successfully when set to resolve relative (default)", async () => {
-      const parser = new $RefParser();
-      try {
-        await parser.dereference(path.rel("schemas-relative/accountList.json"), {
-          dereference: { externalReferenceResolution: "root" },
-        });
-        helper.shouldNotGetCalled();
-      } catch (err) {
-        expect(err).to.be.an.instanceOf(JSONParserError);
-      }
-    });
+  it("uses the referring file's directory by default", async () => {
+    await expect($RefParser.dereference(path.rel("schemas/accountList.json"))).rejects.toBeInstanceOf(JSONParserError);
+  });
+
+  it("rejects file-relative imports when anchored to the working directory", async () => {
+    await expect(
+      $RefParser.dereference(path.rel("schemas-relative/accountList.json"), {
+        dereference: { externalReferenceResolution: "root" },
+      }),
+    ).rejects.toBeInstanceOf(JSONParserError);
   });
 });

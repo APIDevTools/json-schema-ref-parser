@@ -1,4 +1,4 @@
-import { assert, describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
@@ -6,25 +6,23 @@ import parsedSchema from "./parsed.js";
 import dereferencedSchema from "./dereferenced.js";
 import bundledSchema from "./bundled.js";
 
-import { expect } from "vitest";
+const file = "test/specs/deep-circular/deep-circular.yaml";
 
 describe("Schema with deeply-nested circular $refs", () => {
   it("should parse successfully", async () => {
     const parser = new $RefParser();
-    const schema = await parser.parse(path.rel("test/specs/deep-circular/deep-circular.yaml"));
+    const schema = await parser.parse(path.rel(file));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(parsedSchema.schema);
-    expect(parser.$refs.paths()).to.deep.equal([path.abs("test/specs/deep-circular/deep-circular.yaml")]);
-    // The "circular" flag should NOT be set
-    // (it only gets set by `dereference`)
+    expect(parser.$refs.paths()).to.deep.equal([path.abs(file)]);
     expect(parser.$refs.circular).to.equal(false);
   });
 
   it(
     "should resolve successfully",
     helper.testResolve(
-      path.rel("test/specs/deep-circular/deep-circular.yaml"),
-      path.abs("test/specs/deep-circular/deep-circular.yaml"),
+      path.rel(file),
+      path.abs(file),
       parsedSchema.schema,
       path.abs("test/specs/deep-circular/definitions/name.yaml"),
       parsedSchema.name,
@@ -35,54 +33,34 @@ describe("Schema with deeply-nested circular $refs", () => {
 
   it("should dereference successfully", async () => {
     const parser = new $RefParser<typeof dereferencedSchema>();
-    const schema = await parser.dereference(path.rel("test/specs/deep-circular/deep-circular.yaml"));
+    const schema = await parser.dereference(path.rel(file));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(dereferencedSchema);
-    // The "circular" flag should be set
     expect(parser.$refs.circular).to.equal(true);
-    // Reference equality
-    expect(schema.definitions.name)
-      .to.equal(schema.properties.name)
-      .to.equal(schema.properties.level1.properties.name)
-      .to.equal(schema.properties.level1.properties.level2.properties.name)
-      .to.equal(schema.properties.level1.properties.level2.properties.level3.properties.name)
-      .to.equal(schema.properties.level1.properties.level2.properties.level3.properties.level4.properties.name);
+    let level: typeof schema.properties.level1 = schema;
+    for (let depth = 1; depth <= 30; depth++) {
+      expect(level.properties.name).toBe(schema.definitions.name);
+      level = level.properties[`level${depth}`];
+    }
+    expect(level).toBe(schema);
   });
 
   it('should throw an error if "options.dereference.circular" is false', async () => {
     const parser = new $RefParser();
 
-    try {
-      await parser.dereference(path.rel("test/specs/deep-circular/deep-circular.yaml"), {
-        dereference: { circular: false },
-      });
-      helper.shouldNotGetCalled();
-    } catch (err) {
-      // A ReferenceError should have been thrown
-      assert.instanceOf(err, ReferenceError);
-      expect(err.message).to.contain("Circular $ref pointer found at ");
-      expect(err.message).to.contain(
-        "specs/deep-circular/deep-circular.yaml#/properties/level1/properties/level2/properties/" +
-          "level3/properties/level4/properties/level5/properties/level6/properties/level7/properties/" +
-          "level8/properties/level9/properties/level10/properties/level11/properties/level12/properties/" +
-          "level13/properties/level14/properties/level15/properties/level16/properties/level17/properties/" +
-          "level18/properties/level19/properties/level20/properties/level21/properties/level22/properties/" +
-          "level23/properties/level24/properties/level25/properties/level26/properties/level27/properties/" +
-          "level28/properties/level29/properties/level30",
-      );
-
-      // $Refs.circular should be true
-      expect(parser.$refs.circular).to.equal(true);
-    }
+    const pointer = Array.from({ length: 30 }, (_, i) => `/properties/level${i + 1}`).join("");
+    const result = parser.dereference(path.rel(file), { dereference: { circular: false } });
+    await expect(result).rejects.toBeInstanceOf(ReferenceError);
+    await expect(result).rejects.toThrow("Circular $ref pointer found at ");
+    await expect(result).rejects.toThrow(`specs/deep-circular/deep-circular.yaml#${pointer}`);
+    expect(parser.$refs.circular).toBe(true);
   });
 
   it("should bundle successfully", async () => {
     const parser = new $RefParser();
-    const schema = await parser.bundle(path.rel("test/specs/deep-circular/deep-circular.yaml"));
+    const schema = await parser.bundle(path.rel(file));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(bundledSchema);
-    // The "circular" flag should NOT be set
-    // (it only gets set by `dereference`)
     expect(parser.$refs.circular).to.equal(false);
   });
 });
