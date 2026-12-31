@@ -28,6 +28,24 @@ describe("reference work per operation", () => {
     await expect(run(20)).resolves.toEqual(schema);
   });
 
+  it("counts repeated root hops in the final bundle rewrite, including cached hops", async () => {
+    const schema = {
+      $id: root,
+      part: {
+        $id: "part.json",
+        self: { $ref: "#" },
+        leaf: { type: "string" },
+        item: { $ref: "#" + "/self".repeat(25) + "/leaf" },
+      },
+    };
+    const run = (maxReferenceSteps: number) =>
+      $RefParser.bundle(schema, { mutateInputSchema: false, dereference: { maxReferenceSteps } });
+
+    // The inventory and the rewrite each walk 26 tokens plus the initial pointer and 25 root hops.
+    await expect(run(39)).rejects.toThrow(/maxReferenceSteps/);
+    await expect(run(40)).resolves.toMatchObject({ part: { item: { $ref: "#/leaf" } } });
+  });
+
   it("reports the escaped path when a scalar exceeds maxDepth", async () => {
     const schema = { nested: { "a/b~%": false } };
     await expect($RefParser.dereference(schema, { dereference: { maxDepth: 1 } })).rejects.toThrow(

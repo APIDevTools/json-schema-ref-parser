@@ -1,6 +1,6 @@
 import $Ref, { type ReferenceObject } from "./ref.js";
 import { assertPathsFit, LookupSteps, type OperationLimits, ResolutionContext } from "./util/limits.js";
-import Pointer from "./pointer.js";
+import Pointer, { hasOwnToken } from "./pointer.js";
 import * as url from "./util/url.js";
 import {
   countSharedScope,
@@ -183,18 +183,7 @@ function bundle<S extends object = JSONSchema, O extends ParserOptions<S> = Pars
   embedSharedTargets(parser.schema, inventory, root.legacyIdScope, context.preservedRefs, parser.$refs._limits);
   remap<S, O>(inventory, options, generatedRefs, context.resources, parser.$refs._limits, rootId, rootScopeBase);
 
-  finalizeReferences(
-    parser.schema,
-    inventory,
-    direct,
-    generatedRefs,
-    context.resources,
-    rootScopeBase,
-    root.dynamicIdScope,
-    root.legacyIdScope,
-    options.bundle ?? {},
-    parser.$refs,
-  );
+  finalizeReferences(parser.schema, context, generatedRefs, rootScopeBase, root.dynamicIdScope, root.legacyIdScope);
 }
 
 /**
@@ -1116,22 +1105,21 @@ function preserveRecursiveTargets(
  * schemas have moved. Generated targets inside the same resource can use local
  * pointers; authored references retain their spelling when optimization is off.
  */
-function finalizeReferences(
+function finalizeReferences<S extends object, O extends ParserOptions<S>>(
   schema: unknown,
-  inventory: InventoryEntry[],
-  direct: ReadonlyMap<object, string> | undefined,
+  context: CrawlContext<S, O>,
   generatedRefs: Map<object, string>,
-  resources: Map<object, ImportedResource>,
   rootScopeBase: string,
   dynamicIdScope: boolean,
   legacyIdScope: LegacyIdScope,
-  options: BundleOptions,
-  owner: { readonly _limits: OperationLimits },
 ) {
-  const limits = owner._limits;
+  const { inventory, resources, isExcludedPath, resolution } = context;
+  const direct: ReadonlyMap<object, string> | undefined = context.direct;
+  const { limits } = resolution;
+  const optimize = context.options.bundle?.optimizeInternalRefs !== false;
   if (
     (!inventory.length && !direct?.size) ||
-    (options.optimizeInternalRefs === false && (!dynamicIdScope || (!generatedRefs.size && !resources.size)))
+    (!optimize && (!dynamicIdScope || (!generatedRefs.size && !resources.size)))
   ) {
     return;
   }
@@ -1139,10 +1127,6 @@ function finalizeReferences(
     value: object;
     path: string;
   }
-  const isExcludedPath =
-    !options.excludedPathMatcher || options.excludedPathMatcher === defaultBundleExcludedPathMatcher
-      ? undefined
-      : options.excludedPathMatcher;
   const trackPaths = dynamicIdScope || !!isExcludedPath;
   const trackedRefs = new Set<object>(generatedRefs.keys());
   for (const { currentValue } of inventory) {
@@ -1184,7 +1168,7 @@ function finalizeReferences(
     const inheritedBase = scopeBase;
     legacyId = dynamicIdScope && getSchemaIdMode(value, legacyId);
     if (dynamicIdScope && path !== "#") {
-      let nextBase = getSchemaBasePath(scopeBase, value, legacyId, owner);
+      let nextBase = getSchemaBasePath(scopeBase, value, legacyId, context.$refs);
       // Identical relative IDs from different directories must still name
       // distinct resources once their containing documents have been inlined.
       const imported = resources.get(value);
@@ -1292,88 +1276,90 @@ function finalizeReferences(
     applyRewrites();
   }
 
-  if (options.optimizeInternalRefs !== false) {
+  if (optimize) {
+    const resolvePath = createPathResolver(resourceRoots, context.preservedRefs, resolution);
     for (const { value, resource } of references) {
       limits.check();
-      propose(value, resolvePathThroughRefs(resource.value, value.$ref, resourceRoots, limits));
+      propose(value, resolvePath(resource.value, value.$ref));
     }
     applyRewrites();
   }
 }
 
-type ResourceRoots = ReadonlyMap<object, object | undefined>;
-
-/**
- * Walks a JSON pointer path through the schema. If any intermediate value
- * is a $ref, follows it and adjusts the path accordingly.
- * Returns the corrected path that doesn't traverse through any $ref.
- */
-function resolvePathThroughRefs(
-  schema: object,
-  refPath: string,
-  resourceRoots: ResourceRoots,
-  limits: OperationLimits,
-): string {
-  if (!isInternalPointer(refPath)) {
-    return refPath;
+/** Resolve intermediate references against the finished bundle, before applying any rewrites. */
+function createPathResolver(
+  resourceRoots: ReadonlyMap<object, object | undefined>,
+  preservedRefs: WeakSet<object>,
+  { limits, lookup }: ResolutionContext,
+) {
+  interface Destination {
+    value: unknown;
+    path: string;
+    inSibling: boolean;
   }
 
-  const segments = Pointer.parse(refPath);
-  const steps = new LookupSteps(limits.steps);
-  steps.pointer(refPath, segments);
-  let current: unknown = schema;
-  let resolvedSegments: string[] | undefined;
+  // Each intermediate ref must have a unique resource. Cache its literal
+  // destination, independent of the suffix that a caller still needs to walk.
+  const targets = new Map<object, Destination | undefined>();
 
-  for (const seg of segments) {
-    if (!isObject(current) || resourceRoots.get(current) !== schema) {
-      // Do not follow a fragment reference after crossing into another resource.
-      return refPath;
-    }
-
-    // If the next token is an own sibling of an extended $ref, the pointer
-    // addresses that sibling directly and must not be rewritten through the
-    // $ref target. Only follow the $ref when the literal object has no such key.
-    if (
-      !Object.hasOwn(current, seg) &&
-      "$ref" in current &&
-      typeof current.$ref === "string" &&
-      isInternalPointer(current.$ref)
-    ) {
-      // Follow the $ref and restart the path from its target
-      limits.check();
-      const targetSegments = Pointer.parse(current.$ref);
-      steps.pointer(current.$ref, targetSegments);
-      resolvedSegments = targetSegments;
-      current = walkPath(schema, targetSegments, resourceRoots);
-      if (!isObject(current)) {
-        return refPath;
-      }
-    }
-
-    current = current[seg];
-    resolvedSegments?.push(seg);
-  }
-
-  if (!resolvedSegments && !/[%~]/.test(refPath)) {
-    return refPath;
-  }
-  return Pointer.join("#", resolvedSegments ?? segments);
-}
-
-/**
- * Walks a JSON pointer path through a schema object, returning the value at that path.
- */
-function walkPath(schema: object, segments: string[], resourceRoots: ResourceRoots): unknown {
-  let current: unknown = schema;
-
-  for (const seg of segments) {
-    if (!isObject(current) || resourceRoots.get(current) !== schema) {
+  function resolve(root: object, ref: string): Destination | undefined {
+    if (ref !== "#" && !isInternalPointer(ref)) {
       return undefined;
     }
-    current = current[seg];
+
+    const tokens = Pointer.parse(ref);
+    lookup.pointer(ref, tokens);
+    let value: unknown = root;
+    let path: string | undefined;
+    let inSibling = false;
+    for (const token of tokens) {
+      // Reusing an alias after consuming a token is valid (e.g. #/self/self/x).
+      // Following it twice while trying to consume the same token is a cycle.
+      let followed: Set<object> | undefined;
+      for (;;) {
+        if (value === null || typeof value !== "object" || resourceRoots.get(value) !== root) {
+          return undefined;
+        }
+        if (hasOwnToken(value, token)) {
+          inSibling ||= "$ref" in value;
+          value = value[token];
+          if (path !== undefined) {
+            path = Pointer.join(path, token);
+          }
+          break;
+        }
+        // A ref inside a deep-merged sibling can inherit overrides. Following
+        // just the literal ref would silently drop the other side of the merge.
+        if (!$Ref.is$Ref(value) || (inSibling && preservedRefs.has(value)) || followed?.has(value)) {
+          return undefined;
+        }
+        limits.check();
+        followed ??= new Set();
+        followed.add(value);
+
+        if (!targets.has(value)) {
+          // A target path may itself pass through this ref. Mark it pending
+          // so an expanding cycle stops without recursing indefinitely.
+          targets.set(value, undefined);
+          targets.set(value, resolve(root, value.$ref));
+        } else {
+          lookup.add(1);
+        }
+        const target = targets.get(value);
+        if (!target) {
+          return undefined;
+        }
+        ({ value, path, inSibling } = target);
+      }
+    }
+    path ??= /[%~]/.test(ref) ? Pointer.join("#", tokens) : ref;
+    return { value, path, inSibling };
   }
 
-  return current;
+  return (root: object, ref: string) => {
+    lookup.reset();
+    return resolve(root, ref)?.path ?? ref;
+  };
 }
 
 /** Keep an imported identifier relative when it can be expressed from its new parent. */
