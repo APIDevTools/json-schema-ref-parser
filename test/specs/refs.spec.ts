@@ -28,6 +28,22 @@ describe("$Refs object", () => {
     expect(parser.$refs.get("#")).toBe(value);
   });
 
+  it("prefers a registered absolute path over the same path under the root URL", () => {
+    const { $refs } = new $RefParser();
+    $refs._add("mem://schemas/nested/root.json").value = {};
+    $refs._add("mem://schemas/shared/item.json").value = { type: "string" };
+    const pointer = "/shared/item.json#/type";
+    expect($refs.get(pointer)).toBe("string");
+
+    // A working-directory lookup can register a file after the URL was cached.
+    const file = { type: "number" };
+    $refs._add("/shared/item.json").value = file;
+    expect($refs.get(pointer)).toBe("number");
+    $refs.set(pointer, "integer");
+    expect(file.type).toBe("integer");
+    expect($refs.get("mem://schemas/shared/item.json#/type")).toBe("string");
+  });
+
   it("does not match a prefix within a key containing a slash", async () => {
     const refs = await $RefParser.resolve({ "items/first": 1, "item/second": 2 });
     expect(refs.get("#/item/second")).toBe(2);
