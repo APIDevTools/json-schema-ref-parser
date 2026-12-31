@@ -1,12 +1,9 @@
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
 import parsedSchema from "./parsed.js";
 import dereferencedSchema from "./dereferenced.js";
-import bundledSchema from "./bundled.js";
-
-import { expect } from "vitest";
 
 describe("Schema with a top-level (root) $ref", () => {
   it("should parse successfully", async () => {
@@ -39,7 +36,6 @@ describe("Schema with a top-level (root) $ref", () => {
     expect(schema).to.deep.equal(dereferencedSchema);
     // Reference equality
     expect(schema.properties.first).to.deep.equal(schema.properties.last);
-    // The "circular" flag should NOT be set
     expect(parser.$refs.circular).to.equal(false);
   });
 
@@ -47,6 +43,6 @@ describe("Schema with a top-level (root) $ref", () => {
     const parser = new $RefParser();
     const schema = await parser.bundle(path.rel("test/specs/root/root.yaml"));
     expect(schema).to.equal(parser.schema);
-    expect(schema).to.deep.equal(bundledSchema);
+    expect(schema).to.deep.equal(dereferencedSchema);
   });
 });

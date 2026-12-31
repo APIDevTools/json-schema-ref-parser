@@ -53,10 +53,8 @@ export function filter<
     }
     // Match URLs by pattern, or extensions by string or list.
     if (value instanceof RegExp) {
-      value.lastIndex = 0;
-      const matches = value.test(file.url);
-      value.lastIndex = 0;
-      return matches;
+      // Stateful patterns must start at zero without changing the caller's lastIndex.
+      return (value.global || value.sticky ? new RegExp(value) : value).test(file.url);
     }
     if (typeof value === "string") {
       return value === file.extension;
@@ -72,9 +70,7 @@ export function filter<
  * Sorts the given plugins, in place, by their `order` property.
  */
 export function sort<P extends { order?: number }>(plugins: P[]) {
-  return plugins.sort((a, b) => {
-    return (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER);
-  });
+  return plugins.sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity));
 }
 
 export interface PluginResult<P, T> {
@@ -91,14 +87,7 @@ function isThenable<T>(value: T | PromiseLike<T> | void): value is PromiseLike<T
   );
 }
 
-/**
- * Runs the specified method of the given plugins, in order, until one of them returns a successful result.
- * Each method can return a synchronous value, a Promise, or call an error-first callback.
- * If the promise resolves successfully, or the callback is called without an error, then the result
- * is immediately returned and no further plugins are called.
- * If the promise rejects, or the callback is called with an error, then the next plugin is called.
- * If ALL plugins fail, then the last error is thrown.
- */
+/** Try plugins in order. Each attempt settles once, even if a plugin uses both APIs. */
 export async function run<
   K extends keyof PluginFiles,
   S extends object,
@@ -107,57 +96,32 @@ export async function run<
 >(plugins: P[], method: K, file: PluginFiles[K], $refs: $Refs<S, O>) {
   type Result = PluginResults[K];
   let lastError: { plugin: P; error: unknown } | undefined;
-  let index = 0;
-
-  return new Promise<PluginResult<P, Result>>((resolve, reject) => {
-    runNextPlugin();
-
-    function runNextPlugin() {
-      const plugin = plugins[index++];
-      if (!plugin) {
-        // There are no more functions, so re-throw the last error
-        return reject(lastError);
-      }
-
-      let settled = false;
-      function fail(error: unknown) {
-        if (!settled) {
-          settled = true;
-          lastError = { plugin, error };
-          runNextPlugin();
-        }
-      }
-      function succeed(result: Result) {
-        if (!settled) {
-          settled = true;
-          resolve({ plugin, result });
-        }
-      }
-      const callback: PluginCallback<Result> = (...[error, result]) => {
-        if (error) {
-          fail(error);
-        } else {
-          succeed(result);
-        }
-      };
-
-      try {
+  for (const plugin of plugins) {
+    // Don't start another plugin after an earlier attempt exceeded its deadline.
+    $refs._limits.check();
+    try {
+      return await new Promise<PluginResult<P, Result>>((resolve, reject) => {
+        const succeed = (result: Result) => resolve({ plugin, result });
+        const callback: PluginCallback<Result> = (...[error, result]) => {
+          if (error) {
+            reject(error);
+          } else {
+            succeed(result);
+          }
+        };
         const action = plugin[method];
         const result = typeof action === "function" ? action.call(plugin, file, callback, $refs) : action;
         if (isThenable<Result>(result)) {
-          result.then(succeed, fail);
+          result.then(succeed, reject);
         } else if (result !== undefined) {
           succeed(result);
-        } else if (!settled && !acceptsCallback(action)) {
-          fail(new Error("No promise has been returned or callback has been called."));
+        } else if (typeof action !== "function" || action.length < 2) {
+          reject(new Error("No promise has been returned or callback has been called."));
         }
-      } catch (e) {
-        fail(e);
-      }
+      });
+    } catch (error) {
+      lastError = { plugin, error };
     }
-  });
-}
-
-function acceptsCallback(value: unknown) {
-  return typeof value === "function" && value.length >= 2;
+  }
+  throw lastError;
 }

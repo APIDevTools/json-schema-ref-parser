@@ -11,19 +11,20 @@ export function resolveReferencePath<S extends object, O extends ParserOptions<S
   $refs: $Refs<S, O>,
   options: O,
 ): string | undefined {
-  const target = url.resolve(base, reference);
-  const sourceDocument = url.stripHash(sourcePath);
-  if (reference.startsWith("#") || !url.isHttp(sourceDocument) || !url.isFileSystemPath(target)) {
+  const { path: target } = $refs._resolveTarget(base, reference, sourcePath);
+  if (reference[0] === "#" || !url.isHttp(sourcePath) || !url.isFileSystemPath(target)) {
     return target;
   }
 
   const targetDocument = url.stripHash(target);
   const alias = $refs._aliases[targetDocument];
-  // A file-shaped canonical ID can name a resource embedded in a remote document.
-  if (!$refs._$refs[targetDocument] && alias?.sourcePath && !url.isFileSystemPath(alias.sourcePath)) {
+  // Only allow an embedded resource if the loader's root-relative lookup
+  // will return that very alias. A miss would fall through to a file read.
+  if (alias?.sourcePath && !url.isFileSystemPath(alias.sourcePath) && $refs._get$Ref(targetDocument) === alias) {
     return target;
   }
 
+  const sourceDocument = url.stripHash(sourcePath);
   const error = new ResolverError(
     new Error(`Cannot resolve local file "${targetDocument}" from remote schema "${sourceDocument}"`),
     sourceDocument,

@@ -1,22 +1,17 @@
+export const pet = {
+  title: "pet",
+  type: "object",
+  properties: {
+    age: { type: "number" },
+    name: { type: "string" },
+    species: { type: "string", enum: ["cat", "dog", "bird", "fish"] },
+  },
+};
+
 export default {
   self: {
     definitions: {
-      pet: {
-        type: "object",
-        properties: {
-          age: {
-            type: "number",
-          },
-          name: {
-            type: "string",
-          },
-          species: {
-            enum: ["cat", "dog", "bird", "fish"],
-            type: "string",
-          },
-        },
-        title: "pet",
-      },
+      pet,
       thing: {
         $ref: "#/definitions/thing",
       },
@@ -54,22 +49,7 @@ export default {
           },
         },
       },
-      pet: {
-        type: "object",
-        properties: {
-          age: {
-            type: "number",
-          },
-          name: {
-            type: "string",
-          },
-          species: {
-            enum: ["cat", "dog", "bird", "fish"],
-            type: "string",
-          },
-        },
-        title: "pet",
-      },
+      pet,
     },
   },
 
@@ -106,22 +86,7 @@ export default {
           },
         },
       },
-      pet: {
-        type: "object",
-        properties: {
-          age: {
-            type: "number",
-          },
-          name: {
-            type: "string",
-          },
-          species: {
-            enum: ["cat", "dog", "bird", "fish"],
-            type: "string",
-          },
-        },
-        title: "pet",
-      },
+      pet,
     },
   },
 
@@ -156,22 +121,7 @@ export default {
           },
         },
       },
-      pet: {
-        title: "pet",
-        type: "object",
-        properties: {
-          age: {
-            type: "number",
-          },
-          name: {
-            type: "string",
-          },
-          species: {
-            enum: ["cat", "dog", "bird", "fish"],
-            type: "string",
-          },
-        },
-      },
+      pet,
     },
   },
 };

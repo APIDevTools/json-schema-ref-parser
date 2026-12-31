@@ -1,4 +1,4 @@
-import { assert, describe, it, expect } from "vitest";
+import { describe, it, expect } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
@@ -102,22 +102,18 @@ describe("Schema with an extensive amount of circular $refs", () => {
   it('should throw an error if "options.dereference.circular" is false', async () => {
     const parser = new $RefParser();
 
-    try {
-      await parser.dereference(path.rel("test/specs/circular-extensive/schema.json"), {
+    const err = await helper.rejection(
+      parser.dereference(path.rel("test/specs/circular-extensive/schema.json"), {
         dereference: { circular: false },
-      });
+      }),
+      ReferenceError,
+    );
+    expect(err.message).to.contain("Circular $ref pointer found at ");
+    expect(err.message).to.contain(
+      "specs/circular-extensive/schema.json#/components/schemas/AssignmentExternalReference/properties/assignment/oneOf/0",
+    );
 
-      helper.shouldNotGetCalled();
-    } catch (err) {
-      assert.instanceOf(err, ReferenceError);
-      expect(err.message).to.contain("Circular $ref pointer found at ");
-      expect(err.message).to.contain(
-        "specs/circular-extensive/schema.json#/components/schemas/AssignmentExternalReference/properties/assignment/oneOf/0",
-      );
-
-      // $Refs.circular should be true
-      expect(parser.$refs.circular).to.equal(true);
-    }
+    expect(parser.$refs.circular).to.equal(true);
   });
 
   it("should expose path differences between circular: true and circular: 'ignore'", async () => {

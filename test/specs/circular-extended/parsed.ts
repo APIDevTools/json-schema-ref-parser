@@ -1,3 +1,10 @@
+export const selfDescription =
+  "This JSON Reference has additional properties (other than $ref). Normally, this creates a new type that extends the referenced type, but since this reference points to ITSELF, it doesn't do that.\n";
+
+export function description(target: string) {
+  return `This JSON Reference has additional properties (other than $ref). This creates a new type that extends "${target}".\n`;
+}
+
 export default {
   self: {
     definitions: {
@@ -10,8 +17,7 @@ export default {
   thing: {
     title: "thing",
     $ref: "thing.yaml",
-    description:
-      "This JSON Reference has additional properties (other than $ref). Normally, this creates a new type that extends the referenced type, but since this reference points to ITSELF, it doesn't do that.\n",
+    description: selfDescription,
   },
 
   ancestor: {
@@ -29,13 +35,11 @@ export default {
     title: "person",
     properties: {
       spouse: {
-        description:
-          'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "person".\n',
+        description: description("person"),
         $ref: "person-with-spouse.yaml",
       },
       pet: {
-        description:
-          'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "pet".\n',
+        description: description("pet"),
         $ref: "pet.yaml",
       },
       name: {
@@ -118,8 +122,7 @@ export default {
       },
       children: {
         items: {
-          description:
-            'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "child".\n',
+          description: description("child"),
           $ref: "child-with-parents.yaml",
         },
         type: "array",
@@ -132,15 +135,13 @@ export default {
     properties: {
       parents: {
         items: {
-          description:
-            'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "parent".\n',
+          description: description("parent"),
           $ref: "parent-with-children.yaml",
         },
         type: "array",
       },
       pet: {
-        description:
-          'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "pet".\n',
+        description: description("pet"),
         $ref: "pet.yaml",
       },
       name: {
@@ -170,8 +171,7 @@ export default {
         type: "string",
       },
       child: {
-        description:
-          'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "child".\n',
+        description: description("child"),
         $ref: "child-with-children.yaml",
       },
     },
@@ -181,8 +181,7 @@ export default {
     title: "child",
     properties: {
       pet: {
-        description:
-          'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "pet".\n',
+        description: description("pet"),
         $ref: "pet.yaml",
       },
       name: {
@@ -190,8 +189,7 @@ export default {
       },
       children: {
         items: {
-          description:
-            'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "child".\n',
+          description: description("child"),
           $ref: "child-with-children.yaml",
         },
         type: "array",

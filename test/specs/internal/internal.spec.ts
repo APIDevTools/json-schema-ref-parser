@@ -1,12 +1,10 @@
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
 import parsedSchema from "./parsed.js";
 import dereferencedSchema from "./dereferenced.js";
 import bundledSchema from "./bundled.js";
-
-import { expect } from "vitest";
 
 describe("Schema with internal $refs", () => {
   it("should parse successfully", async () => {
@@ -38,7 +36,6 @@ describe("Schema with internal $refs", () => {
       .to.equal(schema.definitions.name.properties.last)
       .to.equal(schema.properties.name.properties.first)
       .to.equal(schema.properties.name.properties.last);
-    // The "circular" flag should NOT be set
     expect(parser.$refs.circular).to.equal(false);
   });
 

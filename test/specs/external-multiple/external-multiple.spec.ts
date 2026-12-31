@@ -1,12 +1,10 @@
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
 import parsedSchema from "./parsed.js";
 import dereferencedSchema from "./dereferenced.js";
 import bundledSchema from "./bundled.js";
-
-import { expect } from "vitest";
 
 describe("Schema with multiple external $refs to different parts of a file", () => {
   it("should parse successfully", async () => {
@@ -35,7 +33,6 @@ describe("Schema with multiple external $refs to different parts of a file", () 
     expect(schema).to.deep.equal(dereferencedSchema);
     // Reference equality
     expect(schema.properties.user.example).to.equal(schema.example.user);
-    // The "circular" flag should NOT be set
     expect(parser.$refs.circular).to.equal(false);
   });
 

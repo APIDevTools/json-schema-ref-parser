@@ -1,10 +1,8 @@
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
 import parsedSchema from "./parsed.js";
-
-import { expect } from "vitest";
 
 describe("Schema with date strings", () => {
   it("should parse successfully", async () => {

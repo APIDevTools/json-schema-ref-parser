@@ -1,5 +1,4 @@
-import { describe, it } from "vitest";
-import { expect } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import path from "../../utils/path";
 import dereferenced from "./dereferenced.js";

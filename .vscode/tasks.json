@@ -1,34 +1,21 @@
-// VSCode Tasks
-// https://code.visualstudio.com/docs/editor/tasks
-
-// Available variables which can be used inside of strings.
-// ${workspaceRoot}: the root folder of the team
-// ${file}: the current opened file
-// ${fileBasename}: the current opened file's basename
-// ${fileDirname}: the current opened file's dirname
-// ${fileExtname}: the current opened file's extension
-// ${cwd}: the current working directory of the spawned process
-
 {
   "version": "2.0.0",
-  "command": "npm",
   "tasks": [
     {
-      "type": "npm",
-      "script": "lint",
-      "group": {
-        "kind": "build",
-        "isDefault": true
-      },
+      "label": "Build package",
+      "type": "shell",
+      "command": "pnpm build",
+      "group": { "kind": "build", "isDefault": true },
       "problemMatcher": "$tsc"
     },
     {
-      "type": "npm",
-      "script": "test:node",
-      "group": {
-        "kind": "test",
-        "isDefault": true
-      }
-    }
+      "label": "Run Node tests",
+      "type": "shell",
+      "command": "pnpm test:node",
+      "group": { "kind": "test", "isDefault": true }
+    },
+    { "label": "Run browser tests", "type": "shell", "command": "pnpm test:browser", "group": "test" },
+    { "label": "Type check", "type": "shell", "command": "pnpm typecheck", "problemMatcher": "$tsc" },
+    { "label": "Lint", "type": "shell", "command": "pnpm lint" }
   ]
 }

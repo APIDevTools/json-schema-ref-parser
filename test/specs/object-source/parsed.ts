@@ -3,8 +3,7 @@ import path from "../../utils/path.js";
 export default {
   schema: {
     definitions: {
-      // Because we're not specifying a path, the current directory (the "test" directory)
-      // will be assumed. So this path must be relative to the "test" directory.
+      // Without a retrieval path, references start at the working directory.
       $ref: path.rel("test/specs/object-source/definitions/definitions.json"),
     },
     required: ["name"],

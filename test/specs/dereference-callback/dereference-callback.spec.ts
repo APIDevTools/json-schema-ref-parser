@@ -1,8 +1,6 @@
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser, { type ParserOptions } from "../../../lib/index.js";
 import pathUtils from "../../utils/path.js";
-
-import { expect } from "vitest";
 
 describe("Schema with a $ref", () => {
   it("should call onDereference", async () => {

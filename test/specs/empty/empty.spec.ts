@@ -1,4 +1,4 @@
-import { assert, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
@@ -23,7 +23,6 @@ describe("Empty schema", () => {
     expect(schema).to.be.an("object");
     expect(parser.schema).to.equal(schema);
     expect(parser.$refs.paths()).to.deep.equal([path.abs("test/specs/empty/empty.json")]);
-    // The "circular" flag should NOT be set
     expect(parser.$refs.circular).to.equal(false);
   });
 
@@ -36,15 +35,24 @@ describe("Empty schema", () => {
   });
 
   it('should throw an error if "parse.json.allowEmpty" is disabled', async () => {
-    try {
-      await $RefParser.parse(path.rel("test/specs/empty/empty.json"), { parse: { json: { allowEmpty: false } } });
-      helper.shouldNotGetCalled();
-    } catch (err) {
-      assert.instanceOf(err, SyntaxError);
-      expect(err.message).to.contain("Error parsing ");
-      expect(err.message).to.contain('empty/empty.json"');
-      expect(err.message).to.contain("Parsed value is empty");
-    }
+    const err = await helper.rejection(
+      $RefParser.parse(path.rel("test/specs/empty/empty.json"), { parse: { json: { allowEmpty: false } } }),
+      SyntaxError,
+    );
+    expect(err.message).to.contain("Error parsing ");
+    expect(err.message).to.contain('empty/empty.json"');
+    expect(err.message).to.contain("Parsed value is empty");
+  });
+
+  it("uses byte length to check custom parser results", async () => {
+    const parse = (data: ArrayBuffer) =>
+      $RefParser.parse("memory://schema.bin", {
+        resolve: { memory: { canRead: true, read: "bytes" } },
+        parse: { bytes: { order: 1, canParse: true, allowEmpty: false, parse: () => data } },
+      });
+    const data = new ArrayBuffer(4);
+    await expect(parse(data)).resolves.toBe(data);
+    await expect(parse(new ArrayBuffer(0))).rejects.toThrow("Parsed value is empty");
   });
 
   it.each(["json", "yaml"])("should report null as empty when parse.%s.allowEmpty is disabled", async (type) => {

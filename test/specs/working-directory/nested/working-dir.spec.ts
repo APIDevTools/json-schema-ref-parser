@@ -1,28 +1,19 @@
-import { assert, describe, expect, it } from "vitest";
-import $RefParser from "../../../../lib";
-import path from "../../../utils/path";
-import { load } from "js-yaml";
-import fsp from "fs/promises";
-import helper from "../../../utils/helper";
-import { JSONParserError } from "../../../../lib/util/errors";
+import { describe, expect, it } from "vitest";
+import $RefParser, { JSONParserError } from "../../../../lib/index.js";
+import path from "../../../utils/path.js";
 
 describe("Working directory", () => {
-  it("should parse using the relative directory of the resolved file", async () => {
-    const parser = new $RefParser();
-    const schema = path.rel("test/specs/working-directory/api/example.yaml");
-    await parser.dereference(schema);
+  const file = path.rel("test/specs/working-directory/api/example.yaml");
+
+  it("resolves relative references from the schema's directory", async () => {
+    const schema = await $RefParser.dereference(file);
+    expect(schema).toHaveProperty("components.securitySchemes.BearerAuth.scheme", "bearer");
   });
-  it("should throw an error when parsing an in memory schema using relative paths", async () => {
-    const parser = new $RefParser();
-    const schema = path.rel("test/specs/working-directory/api/example.yaml");
-    const contents = await fsp.readFile(schema, "utf-8");
-    const parsed = await load(contents);
-    try {
-      await parser.dereference(parsed);
-      helper.shouldNotGetCalled();
-    } catch (err) {
-      assert.instanceOf(err, JSONParserError);
-      expect(err.message).to.contain("Error");
-    }
+
+  it("uses the working directory for an object without a retrieval path", async () => {
+    const parsed = await $RefParser.parse(file);
+    const result = $RefParser.dereference(parsed);
+    await expect(result).rejects.toBeInstanceOf(JSONParserError);
+    await expect(result).rejects.toThrow(/common[/\\]components[/\\]/);
   });
 });

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import $RefParser from "../../../lib/index.js";
-import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
 import internalRefsParsedSchema from "../internal/parsed.js";
 import internalRefsDereferencedSchema from "../internal/dereferenced.js";
@@ -26,6 +25,15 @@ describe("Object sources (instead of file paths)", () => {
     it("parses an in-memory schema", async () => {
       const schema = structuredClone(internalRefsParsedSchema);
       expect(await $RefParser.parse(schema)).toBe(schema);
+    });
+
+    it.each(["json", "yaml"])("parses %s text returned by a custom resolver", async (extension) => {
+      const data = extension === "json" ? '{"type":"string"}' : "type: string";
+      const result = await $RefParser.parse(`memory://host/schema.${extension}`, {
+        resolve: { memory: { canRead: /^memory:/, read: data } },
+        parse: { [extension]: { allowEmpty: false } },
+      });
+      expect(result).toEqual({ type: "string" });
     });
 
     it("resolves internal references", async () => {
@@ -58,7 +66,7 @@ describe("Object sources (instead of file paths)", () => {
 
   it("should dereference a single object", async () => {
     const parser = new $RefParser<typeof internalRefsDereferencedSchema>();
-    const schema = await parser.dereference(helper.cloneDeep(internalRefsParsedSchema));
+    const schema = await parser.dereference(structuredClone(internalRefsParsedSchema));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(internalRefsDereferencedSchema);
     // The schema path should be the current directory
@@ -78,7 +86,7 @@ describe("Object sources (instead of file paths)", () => {
 
   it("should dereference an object that references external files", async () => {
     const parser = new $RefParser<typeof dereferencedSchema>();
-    const schema = await parser.dereference(helper.cloneDeep(parsedSchema.schema));
+    const schema = await parser.dereference(structuredClone(parsedSchema.schema));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(dereferencedSchema);
     // The schema path should be the current directory, and all other paths should be absolute
@@ -99,13 +107,12 @@ describe("Object sources (instead of file paths)", () => {
       .to.equal(schema.definitions.name.properties.last)
       .to.equal(schema.properties.name.properties.first)
       .to.equal(schema.properties.name.properties.last);
-    // The "circular" flag should NOT be set
     expect(parser.$refs.circular).to.equal(false);
   });
 
   it("should bundle an object that references external files", async () => {
     const parser = new $RefParser();
-    const schema = await parser.bundle(helper.cloneDeep(parsedSchema.schema));
+    const schema = await parser.bundle(structuredClone(parsedSchema.schema));
     expect(schema).to.equal(parser.schema);
     expect(schema).to.deep.equal(bundledSchema);
     // The schema path should be the current directory, and all other paths should be absolute

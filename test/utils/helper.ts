@@ -1,90 +1,63 @@
 import $RefParser from "../../lib/index.js";
+import { assert, expect } from "vitest";
 
-import { expect } from "vitest";
+/** A memory-only resolver for schemas and raw JSON/YAML fixture strings. */
+export function resolverFor(documents: Record<string, unknown>) {
+  return {
+    file: false as const,
+    http: false as const,
+    mem: {
+      canRead: /^mem:/,
+      read({ url }: { url: string }) {
+        const document = documents[url];
+        if (document === undefined) {
+          throw new Error(`Unexpected memory URL: ${url}`);
+        }
+        return typeof document === "string" ? document : JSON.stringify(document);
+      },
+    },
+  };
+}
 
 const helper = {
-  /**
-   * Throws an error if called.
-   */
-  shouldNotGetCalled() {
-    throw new Error("This function should not have gotten called.");
+  /** Fail on fulfillment and narrow the rejection for detailed assertions. */
+  async rejection<E extends Error>(result: Promise<unknown>, type: new (...args: never[]) => E) {
+    const error = await result.then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+    assert(error instanceof type, `Expected ${type.name}, got ${String(error)}`);
+    return error;
   },
 
-  /**
-   * Tests the {@link $RefParser.resolve} method,
-   * and asserts that the given file paths resolve to the given values.
-   *
-   * @param {string} filePath - The file path that should be resolved
-   * @param {...*} [params] - The expected resolved file paths and values
-   * @returns {Function}
-   */
+  /** Verify paths, resolver types and document contents for each path/value pair. */
   testResolve(filePath: string, ...pairs: unknown[]) {
-    const parsedSchema = pairs[1];
-    const expectedFiles: string[] = [];
-    const messages: unknown[] = [];
-    let actualFiles: string[] | undefined;
-
+    const expected = new Map<string, unknown>();
     for (let i = 0; i < pairs.length; i += 2) {
       const file = pairs[i];
-      if (typeof file !== "string" || i + 1 === pairs.length) {
-        throw new TypeError("Expected pairs of file paths and resolved values.");
+      if (typeof file !== "string" || i + 1 === pairs.length || expected.has(file)) {
+        throw new TypeError("Expected pairs of unique file paths and resolved values.");
       }
-      expectedFiles.push(file);
-      messages.push(pairs[i + 1]);
+      expected.set(file, pairs[i + 1]);
     }
 
     return async () => {
       const parser = new $RefParser();
-      const $refs = await parser.resolve(filePath);
+      const refs = await parser.resolve(filePath);
+      expect(parser.schema).to.deep.equal(pairs[1]);
+      expect(parser.$refs).to.equal(refs);
 
-      expect(parser.schema).to.deep.equal(parsedSchema);
-      expect(parser.$refs).to.equal($refs);
-
-      // Resolved file paths
-      try {
-        expect((actualFiles = $refs.paths())).to.have.same.members(expectedFiles);
-        if (typeof window === "undefined") {
-          expect((actualFiles = $refs.paths(["file"]))).to.have.same.members(expectedFiles);
-          expect($refs.paths("http")).to.be.an("array").with.lengthOf(0);
-        } else {
-          expect((actualFiles = $refs.paths(["http"]))).to.have.same.members(expectedFiles);
-          expect($refs.paths("file")).to.be.an("array").with.lengthOf(0);
-        }
-      } catch (e) {
-        console.log("Expected Files:", JSON.stringify(expectedFiles, null, 2));
-        console.log("Actual Files:", JSON.stringify(actualFiles, null, 2));
-        throw e;
-      }
-
-      // Resolved values
-      const values = $refs.values();
-      expect(values).to.have.keys(expectedFiles);
-      for (const [i, file] of expectedFiles.entries()) {
-        const actual = helper.convertNodeBuffersToPOJOs(values[file]);
-        const expected = messages[i];
-        expect(actual).to.deep.equal(expected, file);
+      const files = [...expected.keys()];
+      const browser = typeof window !== "undefined";
+      expect(refs.paths()).to.have.same.members(files);
+      expect(refs.paths([browser ? "http" : "file"])).to.have.same.members(files);
+      expect(refs.paths(browser ? "file" : "http")).toEqual([]);
+      const values = refs.values();
+      expect(values).to.have.keys(files);
+      for (const [file, value] of expected) {
+        expect(values[file], file).to.deep.equal(value);
       }
     };
-  },
-
-  /**
-   * Converts Buffer objects to POJOs, so they can be compared using Chai
-   */
-  convertNodeBuffersToPOJOs(value: unknown): unknown {
-    if (
-      value &&
-      typeof value === "object" &&
-      (("_isBuffer" in value && value._isBuffer) || value.constructor?.name === "Buffer") &&
-      "toJSON" in value &&
-      typeof value.toJSON === "function"
-    ) {
-      return value.toJSON();
-    }
-    return value;
-  },
-
-  cloneDeep<T>(value: T): T {
-    return structuredClone(value);
   },
 };
 

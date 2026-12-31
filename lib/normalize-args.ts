@@ -1,5 +1,4 @@
-import type { Options, ParserOptions } from "./options.js";
-import { getNewOptions } from "./options.js";
+import { getNewOptions, type Options, type ParserOptions } from "./options.js";
 import type { JSONSchema } from "./types/index.js";
 import type { Callback } from "./util/maybe.js";
 
@@ -48,7 +47,7 @@ export function getCallback<Result, O>(args: OperationArguments<O, Callback<Resu
  * Normalizes the given arguments, accounting for optional args.
  * Operations that delegate to parse can defer cloning until that call.
  */
-export function normalizeArgs<
+export default function normalizeArgs<
   S extends object = JSONSchema,
   O extends ParserOptions<S> = ParserOptions<S>,
   Result = S | boolean | null,
@@ -77,11 +76,12 @@ export function normalizeArgs<
   }
 
   const options = getNewOptions<S>(settings);
-  if (cloneSchema && !options.mutateInputSchema && typeof schema === "object") {
-    schema = structuredClone(schema);
+  if (cloneSchema) {
+    schema = copyInput(schema, options.mutateInputSchema);
   }
-
   return { path, schema, options, callback };
 }
 
-export default normalizeArgs;
+export function copyInput<T>(schema: T, mutate = true): T {
+  return !mutate && schema !== null && typeof schema === "object" ? structuredClone(schema) : schema;
+}

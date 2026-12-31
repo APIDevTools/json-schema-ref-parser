@@ -1,62 +1,128 @@
-import type * as Dns from "node:dns/promises";
+import { importNodeModule } from "./node.js";
 import convertPathToPosix from "./convert-path-to-posix.js";
+import { isWindows } from "./is-windows.js";
 
-const forwardSlashPattern = /\//g;
 // Opaque identifiers such as urn:example:entry have no "//". Leave single
 // letters to the filesystem resolver for Windows drive paths.
 const protocolPattern = /^([a-z][a-z0-9+.-]+):/i;
 const jsonPointerSlash = /~1/g;
 const jsonPointerTilde = /~0/g;
-
-import { isWindows } from "./is-windows.js";
+const escapedToken = /[%~/]/;
+const needsFragmentEncoding = /[^\w$./%~-]/;
 
 const isAbsoluteWin32Path = /^[a-zA-Z]:[\\/]/;
+const relativeOrigin = "https://relative.invalid";
+const absoluteAuthority = /^[a-z][a-z0-9+.-]*:\/\/[a-z0-9]/i;
 
-// RegExp patterns to URL-encode special characters in local filesystem paths
-const urlEncodePatterns: [RegExp, string][] = [
-  [/\?/g, "%3F"],
-  [/#/g, "%23"],
-];
-
-// RegExp patterns to URL-decode special characters for local filesystem paths
-const urlDecodePatterns: [RegExp, string][] = [
-  [/%23/gi, "#"],
-  [/%24/gi, "$"],
-  [/%26/gi, "&"],
-  [/%2C/gi, ","],
-  [/%3F/gi, "?"],
-  [/%40/gi, "@"],
-];
+const internalPorts = new Set([
+  22, // SSH
+  23, // Telnet
+  25, // SMTP
+  53, // DNS
+  135, // RPC
+  139, // NetBIOS
+  445, // SMB
+  993, // IMAPS
+  995, // POP3S
+  1433, // SQL Server
+  1521, // Oracle
+  3306, // MySQL
+  3389, // RDP
+  5432, // PostgreSQL
+  5900, // VNC
+  6379, // Redis
+  8080, // Common internal web
+  8443, // Common internal HTTPS
+  9200, // Elasticsearch
+  27017, // MongoDB
+]);
 
 const unsafeDomainSuffixes = [".localhost", ".local", ".internal", ".intranet", ".corp", ".home", ".lan"];
 
 export const parse = (u: string | URL) => new URL(u);
 
-/**
- * Returns resolved target URL relative to a base URL in a manner similar to that of a Web browser resolving an anchor tag HREF.
- *
- * @returns
- */
+/** Resolve a reference using browser URL rules while retaining local paths. */
 export function resolve(from: string, to: string) {
-  // we use a non-existent URL to check if its a relative URL
-  const fromUrl = new URL(normalizePathSeparators(from), "https://aaa.nonexistanturl.com");
-  const resolvedUrl = new URL(normalizePathSeparators(to), fromUrl);
-  const endSpaces = to.match(/(\s*)$/)?.[1] || "";
-  if (resolvedUrl.hostname === "aaa.nonexistanturl.com") {
-    // `from` is a relative URL.
+  // A fragment of the base is never inherited, and can be long.
+  const base = normalizePathSeparators(stripHash(from));
+  const reference = normalizePathSeparators(to);
+  // An absolute URL with an authority is already a usable base. Local paths,
+  // protocol-relative URLs and opaque identifiers still take the general path.
+  const resolvedUrl = new URL(reference, absoluteAuthority.test(base) ? base : new URL(base, relativeOrigin));
+  const endSpaces = to.slice(to.trimEnd().length);
+  // Strip only an inherited origin. An explicit URL can name any host,
+  // including the one used to resolve local paths.
+  if (resolvedUrl.origin === relativeOrigin && !hasSchemeOrAuthority(base) && !hasSchemeOrAuthority(reference)) {
     const { pathname, search, hash } = resolvedUrl;
     return pathname + search + hash + endSpaces;
   }
   return resolvedUrl.toString() + endSpaces;
 }
 
+/**
+ * References in one document commonly differ only in their fragment. Reuse
+ * the URL parser's document prefix for plain pointer characters, which the
+ * parser leaves unchanged. Keep only the last pair, never a graph of URLs.
+ */
+export class ReferenceUrlResolver {
+  private base?: string;
+  private reference = "";
+  private resolved = "";
+  private document: string | undefined;
+  private prefix = "";
+
+  resolve(base: string, reference: string) {
+    base = stripHash(base);
+    if (base === this.base) {
+      if (reference === this.reference) {
+        return this.resolved;
+      }
+      if (this.document !== undefined && reference.startsWith(this.document)) {
+        const fragment = reference.slice(this.document.length);
+        if (fragment && !needsFragmentEncoding.test(fragment)) {
+          return this.prefix === this.document ? reference : this.prefix + fragment;
+        }
+      }
+    }
+
+    const resolved = resolve(base, reference);
+    if (base.length + reference.length <= 4096) {
+      this.base = base;
+      this.reference = reference;
+      this.resolved = resolved;
+      const hash = reference.indexOf("#");
+      this.document = hash < 0 ? undefined : reference.slice(0, hash + 1);
+      this.prefix = hash < 0 ? "" : stripHash(resolved) + "#";
+    }
+    return resolved;
+  }
+}
+
+function hasSchemeOrAuthority(value: string) {
+  // Match URL's preprocessing of leading controls and embedded tabs/newlines.
+  let start = 0;
+  while (value.charCodeAt(start) <= 0x20) {
+    start++;
+  }
+  return /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(value.slice(start).replace(/[\t\n\r]/g, ""));
+}
+
 function normalizePathSeparators(value: string): string {
-  if (typeof value === "string" && !value.includes("\\")) {
+  if (!value.includes("\\")) {
     return value;
   }
   // Backslashes in the query or fragment are data, not Windows path separators.
   const pathEnd = value.search(/[?#]/);
   return pathEnd < 0 ? convertPathToPosix(value) : convertPathToPosix(value.slice(0, pathEnd)) + value.slice(pathEnd);
+}
+
+/** Decode error locations without letting malformed escapes mask the original failure. */
+export function safeDecodeURI(value: string) {
+  try {
+    return decodeURI(value);
+  } catch {
+    return value;
+  }
 }
 
 export function safeDecodeURIComponent(value: string): string {
@@ -78,141 +144,59 @@ export function safeDecodeURIComponent(value: string): string {
 
 /** Escape a JSON Pointer token, including literal percent signs that would otherwise be URI-decoded. */
 export function encodePointerToken(token: string): string {
-  return /[%~/]/.test(token) ? token.replace(/%/g, "%25").replace(/~/g, "~0").replace(/\//g, "~1") : token;
+  return escapedToken.test(token) ? token.replace(/%/g, "%25").replace(/~/g, "~0").replace(/\//g, "~1") : token;
 }
 
-/**
- * Returns the current working directory (in Node) or the current page URL (in browsers).
- *
- * @returns
- */
+/** Base URI for relative references when the caller supplied no retrieval URL. */
 export function cwd() {
-  if (typeof window !== "undefined" && window.location && window.location.href) {
-    const href = window.location.href;
-    if (!href || !href.startsWith("http")) {
-      // try parsing as url, and if it fails, return root url /
+  const href = typeof window !== "undefined" && window.location?.href;
+  if (href) {
+    if (!href.startsWith("http")) {
       try {
         new URL(href);
-        return href;
       } catch {
         return "/";
       }
     }
     return href;
   }
-
-  if (typeof process !== "undefined" && process.cwd) {
-    const path = process.cwd();
-
-    const lastChar = path.slice(-1);
-    if (lastChar === "/" || lastChar === "\\") {
-      return path;
-    } else {
-      return path + "/";
-    }
-  }
-  return "/";
+  const path = globalThis.process?.cwd?.() ?? "/";
+  return path.endsWith("/") || path.endsWith("\\") ? path : path + "/";
 }
 
-/**
- * Returns the protocol of the given URL, or `undefined` if it has no protocol.
- *
- * @param path
- * @returns
- */
 export function getProtocol(path: string | undefined) {
-  const match = protocolPattern.exec(path || "");
-  if (match) {
-    return match[1].toLowerCase();
-  }
-  return undefined;
+  return protocolPattern.exec(path ?? "")?.[1].toLowerCase();
 }
 
-/**
- * Returns the lowercased file extension of the given URL,
- * or an empty string if it has no extension.
- *
- * @param path
- * @returns
- */
+/** Lowercase extension of the last path segment, ignoring the query and fragment. */
 export function getExtension(path: string) {
-  const pathEnd = path.search(/[?#]/);
-  const pathname = pathEnd >= 0 ? path.substring(0, pathEnd) : path;
-  const lastSlash = Math.max(pathname.lastIndexOf("/"), pathname.lastIndexOf("\\"));
-  const lastDot = pathname.lastIndexOf(".");
-  if (lastDot > lastSlash) {
-    return pathname.substring(lastDot).toLowerCase();
-  }
-  return "";
+  const end = path.search(/[?#]/);
+  const pathname = end < 0 ? path : path.slice(0, end);
+  const dot = pathname.lastIndexOf(".");
+  const slash = Math.max(pathname.lastIndexOf("/"), pathname.lastIndexOf("\\"));
+  return dot > slash ? pathname.slice(dot).toLowerCase() : "";
 }
 
-/**
- * Removes the query, if any, from the given path.
- *
- * @param path
- * @returns
- */
 export function stripQuery(path: string) {
-  const queryIndex = path.indexOf("?");
-  if (queryIndex >= 0) {
-    path = path.substring(0, queryIndex);
-  }
-  return path;
+  const index = path.indexOf("?");
+  return index < 0 ? path : path.slice(0, index);
 }
 
-/**
- * Returns the hash (URL fragment), of the given path.
- * If there is no hash, then the root hash ("#") is returned.
- *
- * @param path
- * @returns
- */
-export function getHash(path: undefined | string) {
-  if (!path) {
-    return "#";
-  }
-  const hashIndex = path.indexOf("#");
-  if (hashIndex >= 0) {
-    return path.substring(hashIndex);
-  }
-  return "#";
+/** Return the root pointer when the URI has no fragment. */
+export function getHash(path = "") {
+  const index = path.indexOf("#");
+  return index < 0 ? "#" : path.slice(index);
 }
 
-/**
- * Removes the hash (URL fragment), if any, from the given path.
- *
- * @param path
- * @returns
- */
-export function stripHash(path: string | undefined) {
-  if (!path) {
-    return "";
-  }
-  const hashIndex = path.indexOf("#");
-  if (hashIndex >= 0) {
-    path = path.substring(0, hashIndex);
-  }
-  return path;
+export function stripHash(path = "") {
+  const index = path.indexOf("#");
+  return index < 0 ? path : path.slice(0, index);
 }
 
-/**
- * Determines whether the given path is an HTTP(S) URL.
- *
- * @param path
- * @returns
- */
 export function isHttp(path: string) {
-  const protocol = getProtocol(path);
-  if (protocol === "http" || protocol === "https") {
-    return true;
-  } else if (protocol === undefined) {
-    // There is no protocol.  If we're running in a browser, then assume it's HTTP.
-    return typeof window !== "undefined";
-  } else {
-    // It's some other protocol, such as "ftp://", "mongodb://", etc.
-    return false;
-  }
+  return /^https?:/i.test(path) || (typeof window !== "undefined" && !protocolPattern.test(path));
 }
+
 /**
  * Determines whether the given url is an unsafe or internal url.
  *
@@ -261,7 +245,7 @@ export function isUnsafeUrl(path: unknown): boolean {
 
     // Check for non-standard ports that might indicate internal services
     const port = url.port;
-    if (port && isInternalPort(parseInt(port))) {
+    if (port && internalPorts.has(parseInt(port))) {
       return true;
     }
   } catch {
@@ -280,15 +264,6 @@ export function isUnsafeUrl(path: unknown): boolean {
   return false;
 }
 
-/**
- * Determines whether an HTTP(S) URL is unsafe, including hostnames that resolve
- * to a non-public IP address. DNS resolution is only available in Node.js; in a
- * browser, {@link isUnsafeUrl} remains the source of truth and the browser's
- * own network security model applies.
- *
- * DNS lookup failures are allowed to propagate so callers fail closed rather
- * than fetching a hostname whose addresses could not be validated.
- */
 export interface ResolvedUrlAddress {
   address: string;
   family: number;
@@ -304,6 +279,8 @@ export interface UrlSafetyResult {
  * validated. Callers that perform the request must pin their connection to
  * these addresses; resolving the hostname again would reintroduce a DNS
  * rebinding race between validation and connection establishment.
+ * DNS lookup failures propagate so callers fail closed. Browsers rely on
+ * {@link isUnsafeUrl} and their own network security model.
  */
 export async function resolveUrlSafety(path: unknown): Promise<UrlSafetyResult> {
   if (isUnsafeUrl(path)) {
@@ -324,10 +301,7 @@ export async function resolveUrlSafety(path: unknown): Promise<UrlSafetyResult> 
     return { unsafe: false };
   }
 
-  // Keep the Node-only dependency out of browser module graphs. The import is
-  // never evaluated outside Node.js.
-  const dnsModuleName = "node:dns/promises";
-  const dns: typeof Dns = await import(dnsModuleName);
+  const dns = await importNodeModule("node:dns/promises");
   const addresses: ResolvedUrlAddress[] = await dns.lookup(normalizeHostname(parsedUrl.hostname), {
     all: true,
     verbatim: true,
@@ -338,10 +312,6 @@ export async function resolveUrlSafety(path: unknown): Promise<UrlSafetyResult> 
   }
 
   return { unsafe: false, addresses };
-}
-
-export async function isUnsafeUrlWithDns(path: unknown): Promise<boolean> {
-  return (await resolveUrlSafety(path)).unsafe;
 }
 
 /**
@@ -413,7 +383,7 @@ function parseIPv4Address(ip: string): number[] | undefined {
 /**
  * Helper function to check if an IPv4 address is in a non-public range.
  */
-function isUnsafeIPv4Address([a, b, c, d]: number[]): boolean {
+function isUnsafeIPv4Address([a, b, c]: number[]): boolean {
   return (
     a === 0 ||
     a === 10 ||
@@ -424,8 +394,7 @@ function isUnsafeIPv4Address([a, b, c, d]: number[]): boolean {
     (a === 192 && b === 0 && c === 0) ||
     (a === 192 && b === 168) ||
     (a === 198 && (b === 18 || b === 19)) ||
-    a >= 224 ||
-    (a === 255 && b === 255 && c === 255 && d === 255)
+    a >= 224
   );
 }
 
@@ -514,72 +483,43 @@ function isUnsafeIPv6Address(groups: number[]): boolean {
     return true;
   }
 
-  const mappedIPv4 = getMappedIPv4Address(groups);
-
-  return mappedIPv4 ? isUnsafeIPv4Address(mappedIPv4) : false;
-}
-
-function getMappedIPv4Address(groups: number[]): number[] | undefined {
-  const firstFiveGroupsAreZero = groups.slice(0, 5).every((group) => group === 0);
-  const firstSixGroupsAreZero = firstFiveGroupsAreZero && groups[5] === 0;
-  const isIPv4Mapped = firstFiveGroupsAreZero && groups[5] === 0xffff;
-
-  if (!firstSixGroupsAreZero && !isIPv4Mapped) {
-    return undefined;
+  const [a, b, c, d, e, f, g, h] = groups;
+  // Local-use translation prefixes can use different IPv4 layouts (RFC 8215).
+  if ((a === 0x64 && b === 0xff9b && c === 1) || (a === 0x100 && b === 0 && c === 0 && d === 0)) {
+    return true;
   }
 
-  return [Math.floor(groups[6] / 256), groups[6] % 256, Math.floor(groups[7] / 256), groups[7] % 256];
+  if (a === 0x2002) {
+    return isUnsafeEmbeddedIPv4(b, c); // 6to4
+  }
+  if (a === 0x2001 && b === 0) {
+    // Teredo encodes the server directly and complements the client address.
+    return isUnsafeEmbeddedIPv4(c, d) || isUnsafeEmbeddedIPv4(g ^ 0xffff, h ^ 0xffff);
+  }
+
+  const isNat64 = a === 0x64 && b === 0xff9b && c === 0 && d === 0 && e === 0 && f === 0;
+  const zeroPrefix = a === 0 && b === 0 && c === 0 && d === 0;
+  const isCompatibleOrMapped = zeroPrefix && e === 0 && (f === 0 || f === 0xffff);
+  const isTranslated = zeroPrefix && e === 0xffff && f === 0;
+  return (isNat64 || isCompatibleOrMapped || isTranslated) && isUnsafeEmbeddedIPv4(g, h);
+}
+
+function isUnsafeEmbeddedIPv4(high: number, low: number) {
+  return isUnsafeIPv4Address([high >>> 8, high & 0xff, low >>> 8, low & 0xff]);
 }
 
 function containsUnsafeHostname(value: string): boolean {
   const candidates = value
     .split(/[\s/?#]+/)
-    .map((candidate) => candidate.replace(/^[a-z][\d+.a-z-]*:\/\//i, "").replace(/:\d+$/, ""))
+    .map((candidate) => candidate.replace(/:\d+$/, ""))
     .filter(Boolean);
 
   return candidates.some((candidate) => isUnsafeHostname(candidate));
 }
 
-/**
- * Helper function to check if a port is typically used for internal services
- */
-function isInternalPort(port: number): boolean {
-  const internalPorts = [
-    22, // SSH
-    23, // Telnet
-    25, // SMTP
-    53, // DNS
-    135, // RPC
-    139, // NetBIOS
-    445, // SMB
-    993, // IMAPS
-    995, // POP3S
-    1433, // SQL Server
-    1521, // Oracle
-    3306, // MySQL
-    3389, // RDP
-    5432, // PostgreSQL
-    5900, // VNC
-    6379, // Redis
-    8080, // Common internal web
-    8443, // Common internal HTTPS
-    9200, // Elasticsearch
-    27017, // MongoDB
-  ];
-
-  return internalPorts.includes(port);
-}
-/**
- * Determines whether the given path is a filesystem path.
- * This includes "file://" URLs.
- *
- * @param path
- * @returns
- */
+/** Browsers resolve even relative references as URLs. */
 export function isFileSystemPath(path: string | undefined) {
   if (typeof window !== "undefined" || (typeof process !== "undefined" && "browser" in process && process.browser)) {
-    // We're running in a browser, so assume that all paths are URLs.
-    // This way, even relative paths will be treated as URLs rather than as filesystem paths
     return false;
   }
 
@@ -587,146 +527,67 @@ export function isFileSystemPath(path: string | undefined) {
   return protocol === undefined || protocol === "file";
 }
 
-/**
- * Converts a filesystem path to a properly-encoded URL.
- *
- * This is intended to handle situations where JSON Schema $Ref Parser is called
- * with a filesystem path that contains characters which are not allowed in URLs.
- *
- * @example
- * The following filesystem paths would be converted to the following URLs:
- *
- *    <"!@#$%^&*+=?'>.json              ==>   %3C%22!@%23$%25%5E&*+=%3F\'%3E.json
- *    C:\\My Documents\\File (1).json   ==>   C:/My%20Documents/File%20(1).json
- *    file://Project #42/file.json      ==>   file://Project%20%2342/file.json
- *
- * @param path
- * @returns
- */
+/** Escape a raw filesystem path exactly once. A file: URI is already encoded. */
 export function fromFileSystemPath(path: string) {
-  // Step 1: On Windows, replace backslashes with forward slashes,
-  // rather than encoding them as "%5C"
+  if (/^file:/i.test(path)) {
+    return path;
+  }
   if (isWindows()) {
-    const projectDir = cwd();
-    const upperPath = path.toUpperCase();
-    const projectDirPosixPath = convertPathToPosix(projectDir);
-    const posixUpper = projectDirPosixPath.toUpperCase();
-    const hasProjectDir = upperPath.includes(posixUpper);
-    const hasProjectUri = upperPath.includes(posixUpper);
-    const isAbsolutePath =
-      isAbsoluteWin32Path.test(path) ||
-      path.startsWith("http://") ||
-      path.startsWith("https://") ||
-      path.startsWith("file://");
-
-    if (!(hasProjectDir || hasProjectUri || isAbsolutePath) && !projectDir.startsWith("http")) {
-      const join = (a: string, b: string) => {
-        if (a.endsWith("/") || a.endsWith("\\")) {
-          return a + b;
-        } else {
-          return a + "/" + b;
-        }
-      };
-      path = join(projectDir, path);
-    }
+    const base = cwd();
     path = convertPathToPosix(path);
+    if (!isAbsoluteWin32Path.test(path) && !isHttp(path) && !base.startsWith("http")) {
+      const directory = convertPathToPosix(base);
+      if (!path.toLowerCase().startsWith(directory.toLowerCase())) {
+        path = directory + path;
+      }
+    }
   }
-
-  // Step 2: `encodeURI` will take care of MOST characters
-  path = encodeURI(path);
-
-  // Step 3: Manually encode characters that are not encoded by `encodeURI`.
-  // This includes characters such as "#" and "?", which have special meaning in URLs,
-  // but are just normal characters in a filesystem path.
-  for (const [pattern, replacement] of urlEncodePatterns) {
-    path = path.replace(pattern, replacement);
-  }
-
-  return path;
+  // These delimiters are ordinary characters in a filename.
+  return encodeURI(path).replaceAll("?", "%3F").replaceAll("#", "%23");
 }
 
-/**
- * Converts a URL to a local filesystem path.
- */
+/** Decode the path, optionally retaining a normalized file:/// prefix. */
 export function toFileSystemPath(path: string, keepFileProtocol?: boolean): string {
-  // Bare "%" characters are valid in filesystem paths, but they make `decodeURI` throw.
-  // Escape only the non-encoded ones so percent-encoded sequences still decode normally.
-  path = path.replace(/%(?![0-9A-Fa-f]{2})/g, "%25");
-
-  // Step 1: Manually decode characters that `decodeURI` intentionally leaves alone
-  // (they're URI-reserved) but are just normal characters in a filesystem path,
-  // e.g. "#" and "?". This MUST run before `decodeURI`, not after: `fromFileSystemPath`
-  // percent-escapes a literal "%" as "%25", so a real filename containing the literal
-  // text "%3F" round-trips as "%253F". If `decodeURI` runs first, "%25" -> "%" reveals
-  // a literal "%3F" substring that didn't exist in the encoded form, and this pass
-  // would then wrongly decode that revealed text a second time (%3F -> "?"), silently
-  // reading the wrong file. Running this pass first, the literal "%253F" doesn't
-  // contain the substring "%3F" (it's "%25" followed by "3F"), so it's untouched here
-  // and correctly decoded once by `decodeURI` below (%25 -> %). Each escape in the
-  // original filename is consumed exactly once, either here or by `decodeURI`, never
-  // both. Case-insensitive: percent-encoding hex digits are case-insensitive per
-  // RFC 3986 §2.1, so "%3f" must decode the same as "%3F".
-  for (const [pattern, replacement] of urlDecodePatterns) {
-    path = path.replace(pattern, replacement);
+  if (path.includes("%")) {
+    // Decode exactly once, including reserved filename characters such as
+    // "+" and "?". Preserve bare percent signs and encoded path separators.
+    path = decodeURIComponent(path.replace(/%(?![\da-f]{2})|%(?=2f)/gi, "%25"));
   }
 
-  // Step 2: `decodeURI` will decode characters such as Cyrillic characters, spaces, etc.
-  path = decodeURI(path);
-
-  // Step 3: If it's a "file://" URL, then format it consistently
-  // or convert it to a local filesystem path
-  let isFileUrl = path.toLowerCase().startsWith("file://");
-  if (isFileUrl) {
-    // Strip-off the protocol, and the initial "/", if there is one
-    path = path.replace(/^file:\/\//i, "").replace(/^\//, "");
-
-    // insert a colon (":") after the drive letter on Windows
-    if (isWindows() && path[1] === "/") {
-      path = `${path[0]}:${path.substring(1)}`;
+  const windows = isWindows();
+  if (/^file:\/\//i.test(path)) {
+    path = path.replace(/^file:\/\/\/?/i, "");
+    if (windows && path[1] === "/") {
+      path = path[0] + ":" + path.slice(1);
     }
-
     if (keepFileProtocol) {
-      // Return the consistently-formatted "file://" URL
-      path = "file:///" + path;
-    } else {
-      // Convert the "file://" URL to a local filesystem path.
-      // On Windows, it will start with something like "C:/".
-      // On Posix, it will start with "/"
-      isFileUrl = false;
-      path = isWindows() ? path : "/" + path;
+      return "file:///" + path;
+    }
+    if (!windows) {
+      return "/" + path;
     }
   }
-
-  // Step 4: Normalize Windows paths (unless it's a "file://" URL)
-  if (isWindows() && !isFileUrl) {
-    // Replace forward slashes with backslashes
-    path = path.replace(forwardSlashPattern, "\\");
-
-    // Capitalize the drive letter
-    if (path.match(/^[a-z]:\\/i)) {
-      path = path[0].toUpperCase() + path.substring(1);
+  if (windows) {
+    path = path.replaceAll("/", "\\");
+    if (/^[a-z]:\\/.test(path)) {
+      path = path[0].toUpperCase() + path.slice(1);
     }
   }
-
   return path;
 }
 
-/**
- * Converts a $ref pointer to a valid JSON Path.
- *
- * @param pointer
- * @returns
- */
-export function safePointerToPath(pointer: string) {
-  pointer = safeDecodeURIComponent(pointer);
-  if (pointer.length <= 1 || pointer[0] !== "#" || pointer[1] !== "/") {
-    return [];
+/** Split an already URI-decoded pointer, then unescape JSON Pointer tokens. */
+export function pointerTokens(pointer: string) {
+  const tokens = pointer.slice(1).split("/");
+  if (pointer.includes("~")) {
+    for (let i = 0; i < tokens.length; i++) {
+      tokens[i] = tokens[i].replace(jsonPointerSlash, "/").replace(jsonPointerTilde, "~");
+    }
   }
+  return tokens;
+}
 
-  return pointer
-    .slice(2)
-    .split("/")
-    .map((value: string) => {
-      return value.replace(jsonPointerSlash, "/").replace(jsonPointerTilde, "~");
-    });
+export function safePointerToPath(pointer: string) {
+  const decoded = safeDecodeURIComponent(pointer);
+  return decoded.startsWith("#/") ? pointerTokens(decoded.slice(1)) : [];
 }

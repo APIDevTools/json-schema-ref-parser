@@ -1,22 +1,24 @@
 import $Ref, { type ReferenceObject } from "./ref.js";
-import Pointer from "./pointer.js";
+import { assertPathsFit, LookupSteps, type OperationLimits, ResolutionContext } from "./util/limits.js";
+import Pointer, { hasOwnToken } from "./pointer.js";
 import * as url from "./util/url.js";
 import {
+  countSharedScope,
   getSchemaBasePath,
   getSchemaId,
   getSchemaIdMode,
   type LegacyIdScope,
+  ScopeVisits,
   usesDynamicIdScope,
 } from "./util/schema-resources.js";
-import { isObject, locateChild, type ReferenceLocation } from "./util/reference-location.js";
-import type $Refs from "./refs.js";
+import { defineDataProperty, isObject, isScalar } from "./util/object.js";
+import { locateChild, referenceBase, type ReferenceLocation } from "./util/reference-location.js";
+import type { default as $Refs, LocalAlias } from "./refs.js";
 import type $RefParser from "./index.js";
-import type { ParserOptions } from "./index.js";
-import type { JSONSchema } from "./index.js";
-import type { BundleOptions } from "./options.js";
-import { defaultBundleExcludedPathMatcher } from "./options.js";
+import type { JSONSchema } from "./types/index.js";
+import { defaultBundleExcludedPathMatcher, type BundleOptions, type ParserOptions } from "./options.js";
 
-export interface InventoryEntry {
+interface InventoryEntry {
   $ref: ReferenceObject;
   /** Initially the reference itself. Inlining can replace it with a scalar or a merged object. */
   currentValue: unknown;
@@ -36,10 +38,10 @@ export interface InventoryEntry {
   dynamicIdScope: boolean;
   nestedIdScope: boolean;
   targetResourceBase: string;
-  targetResourceId?: string;
-  rootReference?: string;
+  targetResourceId: string | undefined;
+  rootReference: string | undefined;
   embeddedTargetPath?: string;
-  targetOrigin?: TargetOrigin;
+  targetOrigin: TargetOrigin | undefined;
   preserveReference?: boolean;
 }
 
@@ -56,8 +58,15 @@ interface ImportedResource {
   keyword: "$id" | "id";
 }
 
-interface CrawlContext {
-  targetOrigin?: TargetOrigin;
+interface CrawlContext<S extends object, O extends ParserOptions<S>> {
+  $refs: $Refs<S, O>;
+  options: O;
+  isExcludedPath: BundleOptions["excludedPathMatcher"];
+  inventory: InventoryEntry[];
+  resolution: ResolutionContext;
+  multipleScopes: boolean;
+  direct: Map<ReferenceObject, string> | undefined;
+  conflicts: { resources: Set<object>; documents: Set<string> };
   seen: Set<object>;
   isInRoot: (value: unknown) => boolean;
   mergedTargets: Map<string, ReferenceLocation>;
@@ -77,12 +86,26 @@ function bundle<S extends object = JSONSchema, O extends ParserOptions<S> = Pars
   options: O,
 ) {
   const root = parser.$refs._getRoot();
-  const rootScopeBase = root.dynamicIdScope ? getSchemaBasePath(root.path, parser.schema) : root.path;
+  let rootScopeBase = root.dynamicIdScope ? getSchemaBasePath(root.path, parser.schema) : root.path;
 
   // Build an inventory of all $ref pointers in the JSON Schema
   const inventory: InventoryEntry[] = [];
-  const embeddedResourcePaths = new Set([url.stripHash(root.path), url.stripHash(rootScopeBase)]);
-  const context: CrawlContext = {
+  const embeddedResources = new Set<$Ref<S, O> | LocalAlias>();
+  const matcher = options.bundle?.excludedPathMatcher;
+  const isExcludedPath = matcher && matcher !== defaultBundleExcludedPathMatcher ? matcher : undefined;
+  const direct =
+    !isExcludedPath && !options.bundle?.onBundle && parser.$refs._isSingleResource()
+      ? new Map<ReferenceObject, string>()
+      : undefined;
+  const context: CrawlContext<S, O> = {
+    $refs: parser.$refs,
+    options,
+    isExcludedPath,
+    inventory,
+    multipleScopes: false,
+    direct,
+    resolution: new ResolutionContext(parser.$refs._limits),
+    conflicts: parser.$refs._aliasConflicts(),
     seen: new Set(),
     isInRoot: createObjectLookup(parser.schema),
     mergedTargets: new Map(),
@@ -102,31 +125,65 @@ function bundle<S extends object = JSONSchema, O extends ParserOptions<S> = Pars
     false,
     "#",
     0,
-    inventory,
-    parser.$refs,
-    options,
-    embeddedResourcePaths,
+    0,
+    embeddedResources,
     context,
   );
+
+  // A direct pointer in a single document cannot compete for an inlining
+  // site. Defer writes until all lookups have read the original document.
+  if (direct) {
+    const complete = !inventory.length && !context.multipleScopes;
+    const normalize = complete && options.bundle?.optimizeInternalRefs !== false;
+    const { limits, lookup } = context.resolution;
+    direct.forEach((hash, ref) => {
+      limits.check();
+      // Direct targets have already been validated. A short, unescaped
+      // pointer fits the allowance even if every slash starts an empty token.
+      const escaped = normalize && /[%~]/.test(hash);
+      if (normalize && (escaped || hash.length > LookupSteps.allowance) && isInternalPointer(hash)) {
+        const tokens = Pointer.parse(hash);
+        lookup.reset();
+        lookup.pointer(hash, tokens);
+        if (escaped) {
+          hash = Pointer.join("#", tokens);
+        }
+      }
+      if (ref.$ref !== hash) {
+        ref.$ref = hash;
+      }
+    });
+    if (complete) {
+      return;
+    }
+  }
+
+  // The inventory has already resolved these references into physical paths.
+  // Keep the authoritative ID when the documents share a namespace in the bundle.
+  for (const value of context.conflicts.resources) {
+    parser.$refs._limits.check();
+    const resource = context.resources.get(value);
+    if (resource && isObject(value)) {
+      if (value === parser.schema) {
+        // Keep the root's identifier rules active on the next read.
+        rootScopeBase = root.path;
+        value[resource.keyword] = rootScopeBase;
+      } else {
+        delete value[resource.keyword];
+      }
+      context.resources.delete(value);
+    }
+  }
 
   // Get the root schema's $id (if any) for qualifying refs inside sub-schemas with their own $id
   const rootId = getSchemaId(parser.schema);
 
   // Remap all $ref pointers
   const generatedRefs = new Map<object, string>();
-  embedSharedTargets(parser.schema, inventory, root.legacyIdScope, context.preservedRefs);
-  remap<S, O>(inventory, options, generatedRefs, context.resources, rootId, rootScopeBase);
+  embedSharedTargets(parser.schema, inventory, root.legacyIdScope, context.preservedRefs, parser.$refs._limits);
+  remap<S, O>(inventory, options, generatedRefs, context.resources, parser.$refs._limits, rootId, rootScopeBase);
 
-  finalizeReferences(
-    parser.schema,
-    inventory,
-    generatedRefs,
-    context.resources,
-    rootScopeBase,
-    root.dynamicIdScope,
-    root.legacyIdScope,
-    options.bundle ?? {},
-  );
+  finalizeReferences(parser.schema, context, generatedRefs, rootScopeBase, root.dynamicIdScope, root.legacyIdScope);
 }
 
 /**
@@ -136,10 +193,8 @@ function bundle<S extends object = JSONSchema, O extends ParserOptions<S> = Pars
  * @param key - The property key of `parent` to be crawled
  * @param location - The source document and URI scope of the property being crawled
  * @param pathFromRoot - The path of the property being crawled, from the schema root
+ * @param depth - Number of pointer tokens in that path
  * @param indirections
- * @param inventory - An array of already-inventoried $ref pointers
- * @param $refs
- * @param options
  */
 function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
   parent: unknown,
@@ -147,33 +202,31 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
   location: ReferenceLocation,
   nestedIdScope: boolean,
   pathFromRoot: string,
+  depth: number,
   indirections: number,
-  inventory: InventoryEntry[],
-  $refs: $Refs<S, O>,
-  options: O,
-  embeddedResourcePaths: Set<string>,
-  context: CrawlContext,
+  embeddedResources: Set<$Ref<S, O> | LocalAlias>,
+  context: CrawlContext<S, O>,
+  targetOrigin?: TargetOrigin,
   matcherAlreadyChecked = false,
 ) {
+  const { $refs, options, isExcludedPath } = context;
+  $refs._limits.check();
   if (!isObject(parent)) {
     return;
   }
-  const obj = key === null ? parent : parent[key];
-  const bundleOptions = options.bundle ?? {};
-  const isExcludedPath = bundleOptions.excludedPathMatcher || (() => false);
+  const obj = location.value;
+  const bundleOptions = options.bundle;
 
-  if (isObject(obj) && !ArrayBuffer.isView(obj) && (matcherAlreadyChecked || !isExcludedPath(pathFromRoot, obj))) {
-    // Input schemas are normally JSON trees, but callers can pass pre-circular
-    // JavaScript objects. Tracking identities keeps those cycles intact without
-    // recursively walking them until the call stack overflows. It also avoids
-    // repeatedly inventorying shared object instances.
+  if (isObject(obj) && !ArrayBuffer.isView(obj) && (matcherAlreadyChecked || !isExcludedPath?.(pathFromRoot, obj))) {
+    // Visit each parent's keys once, even in shared or circular graphs. A shared
+    // $ref still needs one inventory entry per distinct slot that holds it.
     const visited = context.seen.has(obj);
     const isRef = $Ref.isAllowed$Ref(obj, options);
     if (visited && (!isRef || key === null)) {
       return;
     }
     context.seen.add(obj);
-    if (context.targetOrigin?.entry.external && location.dynamicIdScope) {
+    if (location.dynamicIdScope && (targetOrigin?.entry.external || context.conflicts.resources.has(obj))) {
       const id = getSchemaId(obj, location.legacyIdScope);
       if (id && !id.startsWith("#")) {
         context.resources.set(obj, {
@@ -192,60 +245,62 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
         obj,
         parent,
         key,
-        location.path,
-        location.scopeBase,
-        location.dynamicIdScope,
+        location,
         nestedIdScope,
         pathFromRoot,
+        depth,
         indirections,
-        inventory,
-        $refs,
-        options,
-        embeddedResourcePaths,
+        embeddedResources,
         context,
+        targetOrigin,
       );
       if (visited || !$Ref.isExtended$Ref(obj)) {
         return;
       }
     }
-    // Crawl the object in a specific order that's optimized for bundling.
-    // This is important because it determines how `pathFromRoot` gets built,
-    // which later determines which keys get dereferenced and which ones get remapped
-    const keys = Object.keys(obj).sort((a, b) => {
-      // Most people will expect references to be bundled into the the "definitions" property,
-      // so we always crawl that property first, if it exists.
-      if (a === "definitions" || a === "$defs") {
-        return -1;
-      } else if (b === "definitions" || b === "$defs") {
-        return 1;
-      } else {
-        // Otherwise, crawl the keys based on their length.
-        // This produces the shortest possible bundled references
-        return a.length - b.length;
-      }
-    });
+    // Prefer named definitions, then shorter paths. Array indices already
+    // enumerate in numeric order, hence also by ascending length.
+    const keys = Object.keys(obj);
+    if (keys.length > 1 && !Array.isArray(obj)) {
+      keys.sort((a, b) => keyPriority(a) - keyPriority(b));
+    }
 
-    for (const key of keys) {
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      $refs._limits.check();
       if (isRef && key === "$ref") {
         continue;
       }
-      const keyPathFromRoot = Pointer.join(pathFromRoot, key);
-      const descriptor = Object.getOwnPropertyDescriptor(obj, key);
-      if (descriptor?.get && isExcludedPath(keyPathFromRoot, undefined)) {
+      if (
+        isExcludedPath &&
+        Object.getOwnPropertyDescriptor(obj, key)?.get &&
+        isExcludedPath(Pointer.join(pathFromRoot, key), undefined)
+      ) {
         continue;
       }
 
       const value = obj[key];
-      if (isExcludedPath(keyPathFromRoot, value)) {
+      if (!isExcludedPath && !location.child && !isObject(value)) {
+        continue;
+      }
+      const keyPathFromRoot = Pointer.join(pathFromRoot, key);
+      if (isExcludedPath?.(keyPathFromRoot, value)) {
         continue;
       }
 
-      const child = locateChild($refs, location, key, value);
+      const child = locateChild($refs, location, key, value, context.resolution.lookup);
       const childHasSchemaIdentifier = child.dynamicIdScope && hasSchemaIdentifier(value, child.legacyIdScope);
-      let childEmbeddedResourcePaths = embeddedResourcePaths;
+      if (child.dynamicIdScope && (childHasSchemaIdentifier || child.legacyIdScope !== location.legacyIdScope)) {
+        context.multipleScopes = true;
+      }
+      let childEmbeddedResources = embeddedResources;
       if (childHasSchemaIdentifier) {
-        childEmbeddedResourcePaths = new Set(embeddedResourcePaths);
-        childEmbeddedResourcePaths.add(url.stripHash(child.scopeBase));
+        const resource =
+          $refs._localAlias(child.scopeBase, child.path) ?? $refs._aliases[url.stripHash(child.scopeBase)];
+        if (resource && resource.value === value) {
+          childEmbeddedResources = new Set(embeddedResources);
+          childEmbeddedResources.add(resource);
+        }
       }
 
       crawl(
@@ -254,60 +309,53 @@ function crawl<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
         child,
         nestedIdScope || childHasSchemaIdentifier,
         keyPathFromRoot,
+        depth + 1,
         indirections,
-        inventory,
-        $refs,
-        options,
-        childEmbeddedResourcePaths,
+        childEmbeddedResources,
         context,
+        targetOrigin,
         true,
       );
 
-      if ($Ref.is$Ref(value)) {
-        bundleOptions.onBundle?.(value.$ref, obj[key], obj, key);
+      if (bundleOptions?.onBundle && $Ref.is$Ref(value)) {
+        bundleOptions.onBundle(value.$ref, value, obj, key);
       }
     }
   }
 }
 
-/**
- * Inventories the given JSON Reference (i.e. records detailed information about it so we can
- * optimize all $refs in the schema), and then crawls the resolved value.
- *
- * @param $ref - The reference found at this location
- * @param $refParent - The object that contains a JSON Reference as one of its keys
- * @param $refKey - The key in `$refParent` that is a JSON Reference
- * @param path - The full path of the JSON Reference at `$refKey`, possibly with a JSON Pointer in the hash
- * @param indirections - unknown
- * @param pathFromRoot - The path of the JSON Reference at `$refKey`, from the schema root
- * @param inventory - An array of already-inventoried $ref pointers
- * @param $refs
- * @param options
- */
+function keyPriority(key: string) {
+  return key === "definitions" || key === "$defs" ? -1 : key.length;
+}
+
+/** Record the target and its origin before walking its children. */
 function inventory$Ref<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
   $ref: ReferenceObject,
   $refParent: Record<string, unknown>,
   $refKey: string | null,
-  path: string,
-  scopeBase: string,
-  dynamicIdScope: boolean,
+  location: ReferenceLocation,
   nestedIdScope: boolean,
   pathFromRoot: string,
+  depth: number,
   indirections: number,
-  inventory: InventoryEntry[],
-  $refs: $Refs<S, O>,
-  options: O,
-  embeddedResourcePaths: Set<string>,
-  context: CrawlContext,
+  embeddedResources: Set<$Ref<S, O> | LocalAlias>,
+  context: CrawlContext<S, O>,
+  targetOrigin?: TargetOrigin,
 ) {
-  const shouldResolveOnCwd = $Ref.isExternal$Ref($ref) && options.dereference?.externalReferenceResolution === "root";
-  const resolutionBase = shouldResolveOnCwd ? url.cwd() : dynamicIdScope ? scopeBase : path;
-  const $refPath = url.resolve(resolutionBase, $ref.$ref);
+  const { $refs, options, inventory } = context;
+  const { path, scopeBase, dynamicIdScope } = location;
+  const reference = $ref.$ref;
+  const resolutionBase = referenceBase(reference, location, options.dereference?.externalReferenceResolution);
+  const {
+    uri,
+    local,
+    path: $refPath,
+  } = $refs._resolveTarget(resolutionBase, reference, path, context.resolution.limits);
   const refFile = url.stripHash($refPath);
   const root = $refs._getRoot();
   const rootReference =
     refFile === root.path || $refs._aliases[refFile]?.value === root.value ? url.getHash($refPath) : undefined;
-  const pointer = $refs._resolve($refPath, pathFromRoot, options);
+  const pointer = $refs._resolve($refPath, pathFromRoot, options, undefined, true, context.resolution);
   if (pointer === null) {
     return;
   }
@@ -323,88 +371,112 @@ function inventory$Ref<S extends object = JSONSchema, O extends ParserOptions<S>
       context.mergedTargets.set($refPath, target);
     }
   }
-  const parsed = Pointer.parse(pathFromRoot);
-  const depth = parsed.length;
-  const file = url.stripHash(pointer.path);
+  assertPathsFit(depth, pathFromRoot);
   const hash = url.getHash(pointer.path);
-  const alias = $refs._aliases[file];
-  const external =
-    file !== root.path && !embeddedResourcePaths.has(file) && !(alias && context.isInRoot(pointer.$ref.value));
-  const nestedResource = Boolean(alias) && pointer.$ref.value !== root.value;
-  const targetResourceId = getSchemaId(pointer.$ref.value, alias ? pointer.$ref.legacyIdScope : undefined);
-  const targetResourceBase = alias
-    ? pointer.$ref.path
-    : pointer.$ref.dynamicIdScope
-      ? getSchemaBasePath(pointer.$ref.path, pointer.$ref.value)
-      : pointer.$ref.path;
-  const extended = $Ref.isExtended$Ref($ref);
-  indirections += pointer.indirections;
+  let entry: InventoryEntry | undefined;
+  if (
+    context.direct &&
+    rootReference !== undefined &&
+    !nestedIdScope &&
+    !pointer.indirections &&
+    !pointer.chainCircular &&
+    !pointer.circular
+  ) {
+    const ref = options.bundle?.optimizeInternalRefs === false ? rootReference : hash;
+    // Keep the author's string when possible. A slice of a resolved URI
+    // would otherwise retain its entire document path for each reference.
+    context.direct.set($ref, reference === ref ? reference : ref);
+  } else {
+    const file = url.stripHash(pointer.path);
+    const alias = $refs._aliases[file];
+    // When IDs collide, a generic JSON root cannot use embedded URI scopes
+    // to distinguish them after serialization. Use physical pointers there.
+    const flattenScopes = !root.dynamicIdScope && context.conflicts.resources.size > 0;
+    const embedded = embeddedResources.has(local ?? pointer.$ref) || (alias && context.isInRoot(pointer.$ref.value));
+    const external = pointer.$ref !== root && (flattenScopes || context.conflicts.documents.has(file) || !embedded);
+    // Local IDs have physical cache keys. If the ID survives in the bundle,
+    // preserve its URI scope just as we do for a shared canonical alias.
+    const keepLocalId =
+      local && local.value !== root.value && !external && !context.conflicts.resources.has(local.value);
+    const nestedResource = keepLocalId || (Boolean(alias) && pointer.$ref.value !== root.value);
+    const targetResourceId = getSchemaId(pointer.$ref.value, alias ? pointer.$ref.legacyIdScope : undefined);
+    const targetResourceBase = keepLocalId
+      ? url.stripHash(uri)
+      : alias
+        ? pointer.$ref.path
+        : pointer.$ref.dynamicIdScope
+          ? getSchemaBasePath(pointer.$ref.path, pointer.$ref.value, undefined, $refs)
+          : pointer.$ref.path;
+    const extended = $Ref.isExtended$Ref($ref);
+    indirections += pointer.indirections;
 
-  const existingEntry = findInInventory(inventory, $refParent, $refKey);
-  if (existingEntry) {
-    // This $Ref has already been inventoried, so we don't need to process it again
-    if (depth < existingEntry.depth || indirections < existingEntry.indirections) {
-      removeFromInventory(inventory, existingEntry);
-    } else {
-      return;
+    if (extended && options.dereference?.mergeKeys !== false) {
+      preserveOverlappingRefs($ref, target.value, context.preservedRefs);
     }
+    // Group external aliases with their physical targets so serializing a
+    // bundle cannot duplicate the same $id. Keep the URI scope for rewriting.
+    const sourcePath = external && alias?.sourcePath;
+    // Equivalent URI spellings must share an inlining site. Normalize only
+    // external targets so authored internal refs can still be preserved.
+    const pointerHash = external && hash.includes("%") ? Pointer.join("#", Pointer.parse(hash)) : hash;
+    entry = {
+      $ref,
+      currentValue: $ref,
+      parent: $refParent,
+      key: $refKey,
+      pathFromRoot,
+      depth,
+      file: sourcePath ? url.stripHash(sourcePath) : file,
+      hash: sourcePath ? url.getHash(sourcePath) + pointerHash.slice(1) : pointerHash,
+      value: target.value,
+      circular: pointer.circular,
+      extended,
+      external,
+      nestedResource,
+      indirections,
+      scopeBase,
+      dynamicIdScope,
+      nestedIdScope: !flattenScopes && nestedIdScope,
+      targetResourceBase,
+      targetResourceId,
+      rootReference: keepLocalId ? undefined : rootReference,
+      targetOrigin,
+    };
+    inventory.push(entry);
   }
 
-  if (extended && options.dereference?.mergeKeys !== false) {
-    preserveOverlappingRefs($ref, target.value, context.preservedRefs);
+  // A custom matcher must still see repeated occurrences of a target.
+  if (!isObject(target.value) || (!context.isExcludedPath && context.seen.has(target.value))) {
+    return;
   }
-  // Group external aliases with their physical targets so serializing a
-  // bundle cannot duplicate the same $id. Keep the URI scope for rewriting.
-  const sourcePath = external && alias?.sourcePath;
-  const entry: InventoryEntry = {
-    $ref, // The JSON Reference (e.g. {$ref: string})
-    currentValue: $ref,
-    parent: $refParent, // The object that contains this $ref pointer
-    key: $refKey, // The key in `parent` that is the $ref pointer
-    pathFromRoot, // The path to the $ref pointer, from the JSON Schema root
-    depth, // How far from the JSON Schema root is this $ref pointer?
-    file: sourcePath ? url.stripHash(sourcePath) : file,
-    hash: sourcePath ? url.getHash(sourcePath) + hash.slice(1) : hash,
-    value: target.value, // The resolved value of the $ref pointer
-    circular: pointer.circular, // Is this $ref pointer DIRECTLY circular? (i.e. it references itself)
-    extended, // Does this $ref extend its resolved value? (i.e. it has extra properties, in addition to "$ref")
-    external, // Does this $ref pointer point to a file other than the main JSON Schema file?
-    nestedResource, // Does this $ref resolve to an embedded schema resource with its own $id?
-    indirections, // The number of indirect references that were traversed to resolve the value
-    scopeBase, // The active schema-resource base at the location of this $ref
-    dynamicIdScope, // Whether this $ref uses nested JSON Schema $id scopes
-    nestedIdScope, // Whether this $ref will remain inside a non-root $id scope after bundling
-    targetResourceBase, // The canonical URI of the resource containing the target
-    ...(targetResourceId === undefined ? {} : { targetResourceId }),
-    ...(rootReference === undefined ? {} : { rootReference }),
-    ...(context.targetOrigin && { targetOrigin: context.targetOrigin }),
-  };
-  addToInventory(inventory, entry);
 
   // Recursively crawl the resolved value
-  if (!existingEntry || external) {
-    const resolvedScopeBase = pointer.$ref.dynamicIdScope ? pointer.scopeBase : pointer.$ref.path;
-    const resolvedNestedIdScope =
-      nestedIdScope || (pointer.$ref.dynamicIdScope && hasSchemaIdentifier(pointer.value, pointer.legacyIdScope));
-    const resolvedEmbeddedResourcePaths = new Set(embeddedResourcePaths);
-    if (pointer.value === pointer.$ref.value && hasSchemaIdentifier(pointer.$ref.value, pointer.$ref.legacyIdScope)) {
-      resolvedEmbeddedResourcePaths.add(url.stripHash(pointer.$ref.path));
-      resolvedEmbeddedResourcePaths.add(url.stripHash(resolvedScopeBase));
+  const resolvedNestedIdScope =
+    nestedIdScope || (pointer.$ref.dynamicIdScope && hasSchemaIdentifier(pointer.value, pointer.legacyIdScope));
+  let resolvedEmbeddedResources = embeddedResources;
+  if (pointer.value === pointer.$ref.value && hasSchemaIdentifier(pointer.$ref.value, pointer.$ref.legacyIdScope)) {
+    resolvedEmbeddedResources = new Set(embeddedResources);
+    resolvedEmbeddedResources.add(pointer.$ref);
+    if (pointer.$ref.dynamicIdScope) {
+      const resource =
+        $refs._localAlias(pointer.scopeBase, pointer.location.path) ?? $refs._aliases[url.stripHash(pointer.scopeBase)];
+      if (resource && resource.value === pointer.value) {
+        resolvedEmbeddedResources.add(resource);
+      }
     }
-    crawl(
-      target.value,
-      null,
-      target,
-      resolvedNestedIdScope,
-      pathFromRoot,
-      indirections + 1,
-      inventory,
-      $refs,
-      options,
-      resolvedEmbeddedResourcePaths,
-      { ...context, targetOrigin: { entry, path: pathFromRoot, parent: context.targetOrigin } },
-    );
   }
+  crawl(
+    target.value,
+    null,
+    target,
+    resolvedNestedIdScope,
+    pathFromRoot,
+    depth,
+    indirections + 1,
+    resolvedEmbeddedResources,
+    context,
+    entry ? { entry, path: pathFromRoot, parent: targetOrigin } : targetOrigin,
+  );
 }
 
 /**
@@ -430,7 +502,7 @@ function preserveOverlappingRefs(source: object, target: unknown, refs: WeakSet<
       }
       const a: unknown = Object.getOwnPropertyDescriptor(left, key)?.value;
       const b: unknown = Object.getOwnPropertyDescriptor(right, key)?.value;
-      if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) || Array.isArray(b)) {
+      if (!isObject(a) || !isObject(b) || Array.isArray(a) || Array.isArray(b)) {
         continue;
       }
       // Looking at data descriptors avoids evaluating getters on excluded paths.
@@ -443,7 +515,7 @@ function preserveOverlappingRefs(source: object, target: unknown, refs: WeakSet<
       visit(a, b);
     }
   }
-  if (target && typeof target === "object") {
+  if (isObject(target)) {
     visit(source, target);
   }
 }
@@ -458,6 +530,7 @@ function embedSharedTargets(
   inventory: InventoryEntry[],
   legacyIdScope: LegacyIdScope,
   preservedRefs: WeakSet<object>,
+  limits: OperationLimits,
 ) {
   if (
     !isObject(schema) ||
@@ -466,20 +539,20 @@ function embedSharedTargets(
     return;
   }
   const byTarget = new Map<object | string, InventoryEntry[]>();
-  const extendedByPath = new Map<string, InventoryEntry>();
+  const extendedByFile = new Map<string, PointerIndex<InventoryEntry>>();
   for (const entry of inventory) {
+    limits.check();
     // A primitive cannot carry sibling properties that other pointers may address.
-    if (
-      preservedRefs.has(entry.$ref) ||
-      (entry.extended && (entry.value === null || typeof entry.value !== "object"))
-    ) {
+    if (preservedRefs.has(entry.$ref) || (entry.extended && !isObject(entry.value))) {
       entry.preserveReference = true;
     }
-    if (entry.preserveReference || (entry.value && typeof entry.value === "object")) {
+    if (entry.preserveReference || isObject(entry.value)) {
       if (entry.external && entry.extended) {
-        extendedByPath.set(entry.file + entry.hash, entry);
+        const index = extendedByFile.get(entry.file) ?? new PointerIndex<InventoryEntry>();
+        index.set(entry.hash, entry);
+        extendedByFile.set(entry.file, index);
       }
-      const target = entry.value && typeof entry.value === "object" ? entry.value : entry.file + entry.hash;
+      const target = isObject(entry.value) ? entry.value : entry.file + entry.hash;
       const group = byTarget.get(target);
       if (group) {
         group.push(entry);
@@ -492,21 +565,20 @@ function embedSharedTargets(
   // A pointer into an overridden subtree also needs its unmodified source.
   const overriddenTargets = new Set<unknown>();
   for (const entry of inventory) {
-    let hash = entry.hash;
-    while (hash.includes("/")) {
-      hash = hash.slice(0, hash.lastIndexOf("/"));
-      const ancestor = extendedByPath.get(entry.file + hash);
-      if (ancestor && Object.hasOwn(ancestor.$ref, Pointer.parse("#" + entry.hash.slice(hash.length))[0])) {
+    limits.check();
+    extendedByFile.get(entry.file)?.ancestor(entry.hash, (ancestor, part) => {
+      if (Object.hasOwn(ancestor.$ref, Pointer.parse("#/" + part)[0])) {
         overriddenTargets.add(ancestor.value);
       }
-    }
+    });
   }
 
   const relocated = new Map<InventoryEntry, string>();
   const dynamicIdScope = usesDynamicIdScope(schema);
-  const localResources = new Map<string, Map<string, string>>();
+  const localResources = new Map<string, PointerIndex<{ hash: string; path: string }>>();
   const definitionsToAdd: InventoryEntry[] = [];
   for (const entries of byTarget.values()) {
+    limits.check();
     const preserve = entries.some((entry) => entry.external && entry.preserveReference);
     if (
       (!preserve && entries.length < 2 && !overriddenTargets.has(entries[0].value)) ||
@@ -518,8 +590,11 @@ function embedSharedTargets(
     if (!first) {
       continue;
     }
-    const paths = new Set<string>(entries.map((entry) => entry.pathFromRoot));
-    const recursive = entries.some((entry) => findAncestorPath(entry.pathFromRoot, paths) !== undefined);
+    const paths = new PointerIndex<boolean>();
+    for (const entry of entries) {
+      paths.set(entry.pathFromRoot, true);
+    }
+    const recursive = entries.some((entry) => paths.ancestor(entry.pathFromRoot));
     if (!preserve && !recursive && !containsSchemaResource(first.value, legacyIdScope)) {
       continue;
     }
@@ -531,8 +606,8 @@ function embedSharedTargets(
       if (!dynamicIdScope) {
         // Generic JSON has no nested resource scopes on the next read. A
         // reference authored against this resource needs a document pointer.
-        const hashes = localResources.get(entry.file) ?? new Map<string, string>();
-        hashes.set(entry.hash, path);
+        const hashes = localResources.get(entry.file) ?? new PointerIndex<{ hash: string; path: string }>();
+        hashes.set(entry.hash, { hash: entry.hash, path });
         localResources.set(entry.file, hashes);
       }
     }
@@ -542,15 +617,10 @@ function embedSharedTargets(
     // Children were inventoried through the original extended references. Their
     // file and scope remain the same, but their physical destination has moved.
     for (const entry of inventory) {
-      const hashes = !entry.external && localResources.get(entry.file);
-      if (hashes) {
-        const hash = hashes.has(entry.hash) ? entry.hash : findAncestorPath(entry.hash, hashes);
-        if (hash !== undefined) {
-          const destination = hashes.get(hash);
-          if (destination !== undefined) {
-            entry.embeddedTargetPath = Pointer.join(destination, Pointer.parse("#" + entry.hash.slice(hash.length)));
-          }
-        }
+      limits.check();
+      const match = !entry.external && localResources.get(entry.file)?.closest(entry.hash);
+      if (match) {
+        entry.embeddedTargetPath = appendPointer(match.path, entry.hash.slice(match.hash.length));
       }
       for (let origin = entry.targetOrigin; origin; origin = origin.parent) {
         const destination = relocated.get(origin.entry);
@@ -562,7 +632,7 @@ function embedSharedTargets(
       }
     }
     for (const definition of definitionsToAdd) {
-      addToInventory(inventory, definition);
+      inventory.push(definition);
     }
   }
 }
@@ -602,7 +672,7 @@ function createSharedDefinition(
     }
     definitions = first.$ref[keyword] = {};
   }
-  const fileName = first.file.split("/").pop() || "resource";
+  const fileName = first.file.slice(first.file.lastIndexOf("/") + 1) || "resource";
   // OpenAPI restricts component names to ASCII letters, digits, ".", "-" and "_".
   const name =
     keyword === "schemas" || typeof schema.swagger === "string" ? fileName.replace(/[^A-Za-z0-9._-]+/g, "_") : fileName;
@@ -613,7 +683,7 @@ function createSharedDefinition(
   }
   const path = Pointer.join(ownerPath, [keyword, key]);
   const ref = { $ref: first.file + first.hash };
-  Object.defineProperty(definitions, key, { value: ref, enumerable: true, configurable: true, writable: true });
+  defineDataProperty(definitions, key, ref);
   return {
     ...first,
     $ref: ref,
@@ -628,22 +698,58 @@ function createSharedDefinition(
   };
 }
 
-function findAncestorPath(path: string, paths: ReadonlySet<string> | ReadonlyMap<string, string>) {
-  let index = path.lastIndexOf("/");
-  while (index !== -1) {
-    const ancestor = path.slice(0, index);
-    if (paths.has(ancestor)) {
-      return ancestor;
+interface PointerNode<T> {
+  value?: T;
+  children?: Map<string, PointerNode<T>>;
+}
+
+/**
+ * Index raw pointer segments once. Building and hashing each possible ancestor
+ * string separately would repeatedly scan the same long path prefixes.
+ */
+class PointerIndex<T> {
+  private readonly root: PointerNode<T> = {};
+
+  set(path: string, value: T) {
+    let node = this.root;
+    for (const part of path.split("/")) {
+      const children = (node.children ??= new Map<string, PointerNode<T>>());
+      let child = children.get(part);
+      if (!child) {
+        child = {};
+        children.set(part, child);
+      }
+      node = child;
     }
-    index = ancestor.lastIndexOf("/");
+    node.value = value;
   }
-  return undefined;
+
+  /** Return the nearest strict ancestor and optionally visit each overridden child. */
+  ancestor(path: string, visit?: (ancestor: T, child: string) => void) {
+    return this.closest(path, false, visit);
+  }
+
+  closest(path: string, includeSelf = true, visit?: (ancestor: T, child: string) => void) {
+    let node: PointerNode<T> | undefined = this.root;
+    let match: T | undefined;
+    for (const part of path.split("/")) {
+      if (node.value !== undefined) {
+        match = node.value;
+        visit?.(node.value, part);
+      }
+      node = node.children?.get(part);
+      if (!node) {
+        break;
+      }
+    }
+    return includeSelf && node?.value !== undefined ? node.value : match;
+  }
 }
 
 function containsSchemaResource(value: unknown, legacyIdScope: LegacyIdScope) {
   const seen = new Set<object>();
   function visit(node: unknown, legacy: LegacyIdScope): boolean {
-    if (!node || typeof node !== "object" || ArrayBuffer.isView(node) || seen.has(node)) {
+    if (!isObject(node) || ArrayBuffer.isView(node) || seen.has(node)) {
       return false;
     }
     seen.add(node);
@@ -660,80 +766,93 @@ function containsSchemaResource(value: unknown, legacyIdScope: LegacyIdScope) {
   return visit(value, legacyIdScope);
 }
 
-/**
- * Re-maps every $ref pointer, so that they're all relative to the root of the JSON Schema.
- * Each referenced value is dereferenced EXACTLY ONCE.  All subsequent references to the same
- * value are re-mapped to point to the first reference.
- *
- * @example: {
- *    first: { $ref: somefile.json#/some/part },
- *    second: { $ref: somefile.json#/another/part },
- *    third: { $ref: somefile.json },
- *    fourth: { $ref: somefile.json#/some/part/sub/part }
- *  }
- *
- * In this example, there are four references to the same file, but since the third reference points
- * to the ENTIRE file, that's the only one we need to dereference.  The other three can just be
- * remapped to point inside the third one.
- *
- * On the other hand, if the third reference DIDN'T exist, then the first and second would both need
- * to be dereferenced, since they point to different parts of the file. The fourth reference does NOT
- * need to be dereferenced, because it can be remapped to point inside the first one.
- *
- * @param inventory
- */
+// A suffix begins at a token boundary. Only escaped tokens need to be normalized.
+function appendPointer(base: string, suffix: string) {
+  return /[%~]/.test(suffix) ? Pointer.join(base, Pointer.parse("#" + suffix)) : base + suffix;
+}
+
+// Keep each pointer immediately before all of its descendants. Ordinary
+// string order would put "#/a-b" between "#/a" and "#/a/child".
+function comparePointers(a: string, b: string) {
+  const end = Math.min(a.length, b.length);
+  for (let i = 0; i < end; i++) {
+    const difference = a.charCodeAt(i) - b.charCodeAt(i);
+    if (difference) {
+      return a[i] === "/" ? -1 : b[i] === "/" ? 1 : difference;
+    }
+  }
+  return a.length - b.length;
+}
+
+function definitionIndex(path: string) {
+  return Math.max(path.lastIndexOf("/definitions"), path.lastIndexOf("/$defs"));
+}
+
+/** Group targets, placing the preferred embedding site first within each group. */
+function compareEntries(a: InventoryEntry, b: InventoryEntry) {
+  if (a.file !== b.file) {
+    return a.file < b.file ? -1 : 1;
+  }
+  if (a.hash !== b.hash) {
+    return comparePointers(a.hash, b.hash);
+  }
+  // Prefer self-references and unmodified targets over extended references.
+  return (
+    Number(b.circular) - Number(a.circular) ||
+    Number(a.extended) - Number(b.extended) ||
+    Number(!!a.preserveReference) - Number(!!b.preserveReference) ||
+    a.indirections - b.indirections ||
+    a.depth - b.depth ||
+    definitionIndex(b.pathFromRoot) - definitionIndex(a.pathFromRoot) ||
+    a.pathFromRoot.length - b.pathFromRoot.length
+  );
+}
+
+// A second extended reference may use an inlined copy only if it has
+// identical scalar overrides. Retain its own siblings so dereferencing creates
+// a distinct wrapper while sharing the untouched nested targets.
+function repeatsOverrides(first: InventoryEntry, next: InventoryEntry, keys: Set<string>) {
+  if (
+    !next.extended ||
+    first.circular ||
+    next.circular ||
+    first.value !== next.value ||
+    !isObject(first.value) ||
+    Object.keys(next.$ref).length !== keys.size + 1
+  ) {
+    return false;
+  }
+  for (const key of keys) {
+    // Don't read excluded accessors or merge an object override twice.
+    const a = Object.getOwnPropertyDescriptor(first.$ref, key);
+    const b = Object.getOwnPropertyDescriptor(next.$ref, key);
+    if (
+      !a ||
+      !b?.enumerable ||
+      !("value" in a) ||
+      !("value" in b) ||
+      !isScalar(a.value) ||
+      !Object.is(a.value, b.value)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Inline each external target once and redirect references to its descendants. */
 function remap<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
   inventory: InventoryEntry[],
   options: O,
   generatedRefs: Map<object, string>,
   resources: Map<object, ImportedResource>,
+  limits: OperationLimits,
   rootId?: string,
   rootScopeBase?: string,
 ) {
-  // Group & sort all the $ref pointers, so they're in the order that we need to dereference/remap them
-  inventory.sort((a: InventoryEntry, b: InventoryEntry) => {
-    if (a.file !== b.file) {
-      // Group all the $refs that point to the same file
-      return a.file < b.file ? -1 : +1;
-    } else if (a.hash !== b.hash) {
-      // Group all the $refs that point to the same part of the file
-      return a.hash < b.hash ? -1 : +1;
-    } else if (a.circular !== b.circular) {
-      // If the $ref points to itself, then sort it higher than other $refs that point to this $ref
-      return a.circular ? -1 : +1;
-    } else if (a.extended !== b.extended) {
-      // If the $ref extends the resolved value, then sort it lower than other $refs that don't extend the value
-      return a.extended ? +1 : -1;
-    } else if (Boolean(a.preserveReference) !== Boolean(b.preserveReference)) {
-      // Keep the authored $ref keyword for subsequent sibling merges.
-      return a.preserveReference ? 1 : -1;
-    } else if (a.indirections !== b.indirections) {
-      // Sort direct references higher than indirect references
-      return a.indirections - b.indirections;
-    } else if (a.depth !== b.depth) {
-      // Sort $refs by how close they are to the JSON Schema root
-      return a.depth - b.depth;
-    } else {
-      // Determine how far each $ref is from the "definitions" property.
-      // Most people will expect references to be bundled into the the "definitions" property if possible.
-      const aDefinitionsIndex = Math.max(
-        a.pathFromRoot.lastIndexOf("/definitions"),
-        a.pathFromRoot.lastIndexOf("/$defs"),
-      );
-      const bDefinitionsIndex = Math.max(
-        b.pathFromRoot.lastIndexOf("/definitions"),
-        b.pathFromRoot.lastIndexOf("/$defs"),
-      );
-
-      if (aDefinitionsIndex !== bDefinitionsIndex) {
-        // Give higher priority to the $ref that's closer to the "definitions" property
-        return bDefinitionsIndex - aDefinitionsIndex;
-      } else {
-        // All else is equal, so use the shorter path, which will produce the shortest possible reference
-        return a.pathFromRoot.length - b.pathFromRoot.length;
-      }
-    }
-  });
+  limits.check();
+  inventory.sort(compareEntries);
+  const optimize = options.bundle?.optimizeInternalRefs !== false;
 
   let previous: InventoryEntry | undefined;
   // Sibling keys of the inlined $ref that other $refs are remapped to. An extended $ref is
@@ -745,13 +864,11 @@ function remap<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
     if (entry.extended && !entry.circular) {
       extendedEntries.push(entry);
     } else {
-      replaceReference(entry, $Ref.dereference(entry.$ref, entry.value, options));
+      replaceReference(entry, $Ref.dereference(entry.$ref, entry.value, options, limits.merges));
     }
   }
   for (const entry of inventory) {
-    // console.log('Re-mapping $ref pointer "%s" at %s', entry.$ref.$ref, entry.pathFromRoot);
-
-    const bundleOpts = options.bundle ?? {};
+    limits.check();
     if (entry.embeddedTargetPath !== undefined) {
       entry.$ref.$ref = entry.embeddedTargetPath;
       generatedRefs.set(entry.$ref, entry.embeddedTargetPath);
@@ -761,16 +878,12 @@ function remap<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
       // instead of rewriting it to the fully resolved hash. References to nested
       // resources must also retain their resource URI so that "#" does not point
       // at the document root instead.
-      if (
-        entry.rootReference !== undefined &&
-        !entry.nestedIdScope &&
-        (bundleOpts.optimizeInternalRefs === false || !entry.nestedResource)
-      ) {
+      if (entry.rootReference !== undefined && !entry.nestedIdScope && (!optimize || !entry.nestedResource)) {
         // An inlined file without its own $id now shares the root's scope.
         // Internalizing a reference back to that root is required even when
         // optimization is disabled; only collapsing its ref chain is optional.
-        entry.$ref.$ref = bundleOpts.optimizeInternalRefs === false ? entry.rootReference : entry.hash;
-      } else if (bundleOpts.optimizeInternalRefs !== false) {
+        entry.$ref.$ref = optimize ? entry.hash : entry.rootReference;
+      } else if (optimize) {
         const targetResourceBase = url.stripHash(entry.targetResourceBase);
         const locationResourceBase = url.stripHash(entry.scopeBase);
         if (targetResourceBase !== locationResourceBase) {
@@ -779,19 +892,24 @@ function remap<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
           entry.$ref.$ref = entry.hash;
         }
       }
-    } else if (previous && entry.file === previous.file && entry.hash === previous.hash && !siblingKeys) {
+    } else if (
+      previous &&
+      entry.file === previous.file &&
+      entry.hash === previous.hash &&
+      (!siblingKeys || repeatsOverrides(previous, entry, siblingKeys))
+    ) {
       // This $ref points to the same value as the previous $ref, so remap it to the same path
       entry.$ref.$ref = qualifyPathFromRoot(entry, previous.pathFromRoot, rootId, rootScopeBase);
       generatedRefs.set(entry.$ref, previous.pathFromRoot);
     } else if (previous && entry.file === previous.file && entry.hash.startsWith(previous.hash + "/")) {
       // This $ref points to a sub-value of the previous $ref, so remap it beneath that path
-      const tokens = Pointer.parse("#" + entry.hash.slice(previous.hash.length));
+      const suffix = entry.hash.slice(previous.hash.length);
       if (previous.pathFromRoot.startsWith(entry.pathFromRoot + "/")) {
         // The ancestor was embedded beneath this sub-value. Redirecting this
         // location into that ancestor would remove the very path it points to.
         inline(entry);
         recursiveEntries.push(entry);
-      } else if (siblingKeys?.has(tokens[0])) {
+      } else if (siblingKeys?.has(Pointer.parse("#" + suffix)[0])) {
         // The previous $ref overrides this key with its own sibling, so the path beneath
         // it no longer holds the target's value. Inline the value here instead.
         inline(entry);
@@ -799,7 +917,7 @@ function remap<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
           recursiveEntries.push(entry);
         }
       } else {
-        const subPath = Pointer.join(previous.pathFromRoot, tokens);
+        const subPath = appendPointer(previous.pathFromRoot, suffix);
         entry.$ref.$ref = qualifyPathFromRoot(entry, subPath, rootId, rootScopeBase);
         generatedRefs.set(entry.$ref, subPath);
       }
@@ -823,38 +941,28 @@ function remap<S extends object = JSONSchema, O extends ParserOptions<S> = Parse
   // Deep merging copies property containers. Finish all child rewrites before
   // copying their containers, including inside another extended reference.
   for (const entry of extendedEntries.sort((a, b) => b.depth - a.depth)) {
-    const merged = $Ref.dereference(entry.$ref, entry.value, options);
+    limits.check();
+    const merged = $Ref.dereference(entry.$ref, entry.value, options, limits.merges);
     const resource = isObject(entry.value) && resources.get(entry.value);
     if (resource && isObject(merged) && !Object.hasOwn(entry.$ref, resource.keyword)) {
       resources.set(merged, resource);
     }
     replaceReference(entry, merged);
   }
-  for (const entry of recursiveEntries) {
-    // Finish other external inlines before copying this subtree, so writes to
-    // inventoried parents are retained in the recursive bundle as well.
-    preserveRecursiveTargets(entry, inventory, generatedRefs, rootId, rootScopeBase);
+  if (recursiveEntries.length) {
+    // Finish other external inlines before copying these subtrees. All of
+    // them share the same set of original reference targets.
+    const targets = new Set<object>();
+    for (const { value } of inventory) {
+      if (isObject(value)) {
+        targets.add(value);
+      }
+    }
+    for (const entry of recursiveEntries) {
+      limits.check();
+      preserveRecursiveTargets(entry, inventory, targets, generatedRefs, limits, rootId, rootScopeBase);
+    }
   }
-
-  // we want to ensure that any $refs that point to another $ref are remapped to point to the final value
-  // let hadChange = true;
-  // while (hadChange) {
-  //   hadChange = false;
-  //   for (const entry of inventory) {
-  //     if (entry.$ref && typeof entry.$ref === "object" && "$ref" in entry.$ref) {
-  //       const resolved = inventory.find((e: InventoryEntry) => e.pathFromRoot === entry.$ref.$ref);
-  //       if (resolved) {
-  //         const resolvedPointsToAnotherRef =
-  //           resolved.$ref && typeof resolved.$ref === "object" && "$ref" in resolved.$ref;
-  //         if (resolvedPointsToAnotherRef && entry.$ref.$ref !== resolved.$ref.$ref) {
-  //           // console.log('Re-mapping $ref pointer "%s" at %s', entry.$ref.$ref, entry.pathFromRoot);
-  //           entry.$ref.$ref = resolved.$ref.$ref;
-  //           hadChange = true;
-  //         }
-  //       }
-  //     }
-  //   }
-  // }
 }
 
 function replaceReference(entry: InventoryEntry, value: unknown) {
@@ -872,12 +980,12 @@ function replaceReference(entry: InventoryEntry, value: unknown) {
 function preserveRecursiveTargets(
   entry: InventoryEntry,
   inventory: InventoryEntry[],
+  targets: Set<object>,
   generatedRefs: Map<object, string>,
+  limits: OperationLimits,
   rootId?: string,
   rootScopeBase?: string,
 ) {
-  const targets = new Set(inventory.map((candidate) => candidate.value));
-  targets.add(entry.currentValue);
   const paths = new Map<object, string>();
   const activeTargets = new Map<object, string>();
   const parents = new Map<object, { copy: object; targetCount: number }>();
@@ -909,7 +1017,7 @@ function preserveRecursiveTargets(
         nestedIdScope: true,
       };
     }
-    if (targets.has(value)) {
+    if (value === entry.currentValue || targets.has(value)) {
       if (!paths.has(value)) {
         paths.set(value, path);
       }
@@ -925,12 +1033,10 @@ function preserveRecursiveTargets(
     const result = Array.isArray(value) ? new Array<unknown>(value.length) : {};
     parents.set(value, { copy: result, targetCount: activeTargets.size });
     for (const key of Object.keys(value)) {
-      Object.defineProperty(result, key, {
-        value: copy(value[key], Pointer.join(path, key), scope, legacyIdScope),
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
+      // Schemas that refer to one another are copied once for every path through them
+      limits.check();
+      limits.merges.add();
+      defineDataProperty(result, key, copy(value[key], Pointer.join(path, key), scope, legacyIdScope));
     }
     activeTargets.delete(value);
     if (parent) {
@@ -949,28 +1055,40 @@ function preserveRecursiveTargets(
     }),
   );
 
-  // An extended ref can move the unmodified source deeper into the bundle.
-  // Prefer the closest source target so refs never traverse a generated $ref,
-  // including when optimizeInternalRefs is disabled.
-  const relocated: { file: string; hash: string; path: string }[] = [];
-  for (const { value, file, hash } of inventory) {
-    const path = isObject(value) ? paths.get(value) : undefined;
-    if (path !== undefined) {
-      relocated.push({ file, hash, path });
+  // compareEntries keeps each subtree contiguous. Retain only its ancestors
+  // so an extended ref can relocate the unmodified source to a deeper path.
+  const ancestors: { file: string; hash: string; path: string }[] = [];
+  for (let i = 0; i < inventory.length;) {
+    const { file, hash } = inventory[i];
+    const start = i;
+    let path: string | undefined;
+    // The first copied target wins when several references share a pointer.
+    do {
+      limits.check();
+      const { value } = inventory[i++];
+      if (isObject(value)) {
+        path ??= paths.get(value);
+      }
+    } while (i < inventory.length && inventory[i].file === file && inventory[i].hash === hash);
+
+    let ancestor = ancestors.at(-1);
+    while (ancestor && (ancestor.file !== file || !hash.startsWith(ancestor.hash + "/"))) {
+      ancestors.pop();
+      ancestor = ancestors.at(-1);
     }
-  }
-  relocated.sort((a, b) => b.hash.length - a.hash.length);
-  for (const candidate of inventory) {
-    if (!candidate.external || candidate.circular || !$Ref.is$Ref(candidate.currentValue)) {
+    if (path !== undefined) {
+      ancestors.push({ file, hash, path });
+    } else if (ancestor) {
+      path = appendPointer(ancestor.path, hash.slice(ancestor.hash.length));
+    } else {
       continue;
     }
-    const target = relocated.find(
-      (target) =>
-        target.file === candidate.file &&
-        (target.hash === candidate.hash || candidate.hash.startsWith(target.hash + "/")),
-    );
-    if (target) {
-      const path = Pointer.join(target.path, Pointer.parse("#" + candidate.hash.slice(target.hash.length)));
+    for (let j = start; j < i; j++) {
+      limits.check();
+      const candidate = inventory[j];
+      if (!candidate.external || candidate.circular || !$Ref.is$Ref(candidate.currentValue)) {
+        continue;
+      }
       candidate.currentValue.$ref = qualifyPathFromRoot(
         refScopes.get(candidate.currentValue) ?? candidate,
         path,
@@ -983,54 +1101,25 @@ function preserveRecursiveTargets(
 }
 
 /**
- * Index of the inventory, keyed by `$ref` parent and then by key, so that an already
- * inventoried $ref can be found without scanning the whole inventory.
- */
-const inventoryIndexes = new WeakMap<InventoryEntry[], Map<object, Map<string | null, InventoryEntry>>>();
-
-function addToInventory(inventory: InventoryEntry[], entry: InventoryEntry) {
-  let index = inventoryIndexes.get(inventory);
-  if (!index) {
-    index = new Map();
-    inventoryIndexes.set(inventory, index);
-  }
-  let keys = index.get(entry.parent);
-  if (!keys) {
-    keys = new Map();
-    index.set(entry.parent, keys);
-  }
-  keys.set(entry.key, entry);
-  inventory.push(entry);
-}
-
-function findInInventory(inventory: InventoryEntry[], $refParent: object, $refKey: string | null) {
-  return inventoryIndexes.get(inventory)?.get($refParent)?.get($refKey);
-}
-
-function removeFromInventory(inventory: InventoryEntry[], entry: InventoryEntry) {
-  const index = inventory.indexOf(entry);
-  inventory.splice(index, 1);
-  inventoryIndexes.get(inventory)?.get(entry.parent)?.delete(entry.key);
-}
-
-/**
  * Locate references in the finished bundle, after recursive targets and external
  * schemas have moved. Generated targets inside the same resource can use local
  * pointers; authored references retain their spelling when optimization is off.
  */
-function finalizeReferences(
+function finalizeReferences<S extends object, O extends ParserOptions<S>>(
   schema: unknown,
-  inventory: InventoryEntry[],
+  context: CrawlContext<S, O>,
   generatedRefs: Map<object, string>,
-  resources: Map<object, ImportedResource>,
   rootScopeBase: string,
   dynamicIdScope: boolean,
   legacyIdScope: LegacyIdScope,
-  options: BundleOptions,
 ) {
+  const { inventory, resources, isExcludedPath, resolution } = context;
+  const direct: ReadonlyMap<object, string> | undefined = context.direct;
+  const { limits } = resolution;
+  const optimize = context.options.bundle?.optimizeInternalRefs !== false;
   if (
-    inventory.length === 0 ||
-    (options.optimizeInternalRefs === false && (!dynamicIdScope || (!generatedRefs.size && !resources.size)))
+    (!inventory.length && !direct?.size) ||
+    (!optimize && (!dynamicIdScope || (!generatedRefs.size && !resources.size)))
   ) {
     return;
   }
@@ -1038,29 +1127,48 @@ function finalizeReferences(
     value: object;
     path: string;
   }
-  const trackedRefs = new Set([...inventory.map((entry) => entry.currentValue), ...generatedRefs.keys()]);
+  const trackPaths = dynamicIdScope || !!isExcludedPath;
+  const trackedRefs = new Set<object>(generatedRefs.keys());
+  for (const { currentValue } of inventory) {
+    limits.check();
+    if (isObject(currentValue) && (trackPaths || "$ref" in currentValue)) {
+      trackedRefs.add(currentValue);
+    }
+  }
+  // Only reference identities are needed from here on. Release the original
+  // paths and target records before indexing the finished bundle.
+  inventory.length = 0;
+  if (!trackPaths && !trackedRefs.size && !direct?.size) {
+    return;
+  }
+
   const references: { value: ReferenceObject; resource: Resource }[] = [];
   const resourceRoots = new Map<object, object | undefined>();
-  const isExcludedPath =
-    !options.excludedPathMatcher || options.excludedPathMatcher === defaultBundleExcludedPathMatcher
-      ? undefined
-      : options.excludedPathMatcher;
   // With one resource and no path matcher, resourceRoots itself records every
   // visited object. Only nested resources or a matcher need the path to each occurrence.
-  const trackPaths = dynamicIdScope || !!isExcludedPath;
   const parents = trackPaths ? new Set<object>() : undefined;
-  const visited = dynamicIdScope && !isExcludedPath ? new Map<object, Set<string>>() : undefined;
+  const visited = dynamicIdScope && !isExcludedPath ? new ScopeVisits() : undefined;
+  let sharedScopeChars = 0;
 
-  function visit(value: unknown, path: string, scopeBase: string, legacyId: LegacyIdScope, resource: Resource) {
+  function visit(
+    value: unknown,
+    path: string,
+    scopeBase: string,
+    legacyId: LegacyIdScope,
+    resource: Resource,
+    scopeKey?: string,
+  ) {
     if (!isObject(value) || ArrayBuffer.isView(value)) {
       return;
     }
     if (parents ? parents.has(value) : resourceRoots.has(value)) {
       return;
     }
-    legacyId = getSchemaIdMode(value, legacyId);
+    const inheritedLegacyId = legacyId;
+    const inheritedBase = scopeBase;
+    legacyId = dynamicIdScope && getSchemaIdMode(value, legacyId);
     if (dynamicIdScope && path !== "#") {
-      let nextBase = getSchemaBasePath(scopeBase, value, legacyId);
+      let nextBase = getSchemaBasePath(scopeBase, value, legacyId, context.$refs);
       // Identical relative IDs from different directories must still name
       // distinct resources once their containing documents have been inlined.
       const imported = resources.get(value);
@@ -1076,34 +1184,46 @@ function finalizeReferences(
       scopeBase = nextBase;
     }
     if (visited) {
-      const context = JSON.stringify([legacyId, scopeBase, resource.path]);
-      const contexts = visited.get(value);
-      if (contexts?.has(context)) {
+      // The resource path changes only when its base changes. Descendants
+      // can reuse this key until they enter another resource or draft.
+      if (scopeKey === undefined || legacyId !== inheritedLegacyId || scopeBase !== inheritedBase) {
+        scopeKey = JSON.stringify([legacyId, scopeBase, resource.path]);
+      }
+      if (visited.visit(value, scopeKey) === "seen") {
         return;
       }
-      if (contexts) {
-        contexts.add(context);
-      } else {
-        visited.set(value, new Set([context]));
-      }
     }
+    limits.check();
     parents?.add(value);
+    const keys = Object.keys(value);
     if (!resourceRoots.has(value)) {
       resourceRoots.set(value, resource.value);
-    } else if (resourceRoots.get(value) !== resource.value) {
-      resourceRoots.set(value, undefined);
+    } else {
+      sharedScopeChars = countSharedScope(sharedScopeChars, scopeBase, path);
+      limits.steps.add(keys.length);
+      if (resourceRoots.get(value) !== resource.value) {
+        resourceRoots.set(value, undefined);
+      }
     }
-    if (trackedRefs.has(value) && $Ref.is$Ref(value)) {
+    if ((trackedRefs.has(value) || direct?.has(value)) && $Ref.is$Ref(value)) {
       references.push({ value, resource });
     }
-    for (const key of Object.keys(value)) {
-      const childPath = trackPaths ? Pointer.join(path, key) : path;
-      if (isExcludedPath && Object.getOwnPropertyDescriptor(value, key)?.get && isExcludedPath(childPath, undefined)) {
+    for (const key of keys) {
+      limits.check();
+      if (
+        isExcludedPath &&
+        Object.getOwnPropertyDescriptor(value, key)?.get &&
+        isExcludedPath(Pointer.join(path, key), undefined)
+      ) {
         continue;
       }
       const child = value[key];
+      if (!isExcludedPath && !isObject(child)) {
+        continue;
+      }
+      const childPath = trackPaths ? Pointer.join(path, key) : path;
       if (!isExcludedPath?.(childPath, child)) {
-        visit(child, childPath, scopeBase, legacyId, resource);
+        visit(child, childPath, scopeBase, legacyId, resource, scopeKey);
       }
     }
     parents?.delete(value);
@@ -1117,6 +1237,9 @@ function finalizeReferences(
   // when every occurrence agrees on the rewrite.
   const rewrites = new Map<ReferenceObject, string | undefined>();
   function propose(value: ReferenceObject, ref: string) {
+    if (!trackPaths && ref === value.$ref) {
+      return;
+    }
     if (!rewrites.has(value)) {
       rewrites.set(value, ref);
     } else if (rewrites.get(value) !== ref) {
@@ -1125,6 +1248,7 @@ function finalizeReferences(
   }
   function applyRewrites() {
     for (const [value, ref] of rewrites) {
+      limits.check();
       if (ref !== undefined && ref !== value.$ref) {
         value.$ref = ref;
       }
@@ -1134,6 +1258,7 @@ function finalizeReferences(
 
   if (dynamicIdScope) {
     for (const { value, resource } of references) {
+      limits.check();
       const target = generatedRefs.get(value);
       if (target === undefined) {
         continue;
@@ -1151,102 +1276,90 @@ function finalizeReferences(
     applyRewrites();
   }
 
-  if (options.optimizeInternalRefs !== false) {
+  if (optimize) {
+    const resolvePath = createPathResolver(resourceRoots, context.preservedRefs, resolution);
     for (const { value, resource } of references) {
-      propose(value, resolvePathThroughRefs(resource.value, value.$ref, resourceRoots));
+      limits.check();
+      propose(value, resolvePath(resource.value, value.$ref));
     }
     applyRewrites();
   }
 }
 
-/**
- * Walks a JSON pointer path through the schema. If any intermediate value
- * is a $ref, follows it and adjusts the path accordingly.
- * Returns the corrected path that doesn't traverse through any $ref.
- */
-function resolvePathThroughRefs(
-  schema: object,
-  refPath: string,
-  resourceRoots: Map<object, object | undefined>,
-): string {
-  if (!isInternalPointer(refPath)) {
-    return refPath;
+/** Resolve intermediate references against the finished bundle, before applying any rewrites. */
+function createPathResolver(
+  resourceRoots: ReadonlyMap<object, object | undefined>,
+  preservedRefs: WeakSet<object>,
+  { limits, lookup }: ResolutionContext,
+) {
+  interface Destination {
+    value: unknown;
+    path: string;
+    inSibling: boolean;
   }
 
-  const resolved = resolveSegmentsThroughRefs(schema, Pointer.parse(refPath), resourceRoots, new Set());
-  return resolved ? Pointer.join("#", resolved) : refPath;
-}
+  // Each intermediate ref must have a unique resource. Cache its literal
+  // destination, independent of the suffix that a caller still needs to walk.
+  const targets = new Map<object, Destination | undefined>();
 
-function resolveSegmentsThroughRefs(
-  schema: object,
-  initialSegments: string[],
-  resourceRoots: Map<object, object | undefined>,
-  visiting: Set<object>,
-): string[] | undefined {
-  let segments = initialSegments;
-  // Each intermediate $ref target is resolved to literal segments before
-  // splicing, so remaining is non-increasing along the outer walk. Tracking the
-  // smallest remaining suffix per followed $ref stops direct/indirect cycles,
-  // while `visiting` stops expanding cycles during recursive target resolution.
-  const minRemainingByRef = new Map<object, number>();
+  function resolve(root: object, ref: string): Destination | undefined {
+    if (ref !== "#" && !isInternalPointer(ref)) {
+      return undefined;
+    }
 
-  for (;;) {
-    let current: unknown = schema;
-    let followedRef = false;
-
-    for (let i = 0; i < segments.length; i++) {
-      const seg = segments[i];
-      if (!isObject(current) || resourceRoots.get(current) !== schema) {
-        // Do not follow a fragment reference after crossing into another resource.
-        return undefined;
-      }
-
-      // If the next token is an own sibling of an extended $ref, the pointer
-      // addresses that sibling directly and must not be rewritten through the
-      // $ref target. Only follow the $ref when the literal object has no such key.
-      if (
-        !Object.prototype.hasOwnProperty.call(current, seg) &&
-        "$ref" in current &&
-        typeof current.$ref === "string" &&
-        (current.$ref === "#" || isInternalPointer(current.$ref))
-      ) {
-        const remaining = segments.length - i;
-        const previousMin = minRemainingByRef.get(current);
-        if (visiting.has(current) || (previousMin !== undefined && remaining >= previousMin)) {
+    const tokens = Pointer.parse(ref);
+    lookup.pointer(ref, tokens);
+    let value: unknown = root;
+    let path: string | undefined;
+    let inSibling = false;
+    for (const token of tokens) {
+      // Reusing an alias after consuming a token is valid (e.g. #/self/self/x).
+      // Following it twice while trying to consume the same token is a cycle.
+      let followed: Set<object> | undefined;
+      for (;;) {
+        if (value === null || typeof value !== "object" || resourceRoots.get(value) !== root) {
           return undefined;
         }
-        minRemainingByRef.set(current, remaining);
-
-        let targetSegments: string[];
-        if (current.$ref === "#") {
-          targetSegments = [];
-        } else {
-          visiting.add(current);
-          const resolvedTarget = resolveSegmentsThroughRefs(
-            schema,
-            Pointer.parse(current.$ref),
-            resourceRoots,
-            visiting,
-          );
-          visiting.delete(current);
-          if (!resolvedTarget) {
-            return undefined;
+        if (hasOwnToken(value, token)) {
+          inSibling ||= "$ref" in value;
+          value = value[token];
+          if (path !== undefined) {
+            path = Pointer.join(path, token);
           }
-          targetSegments = resolvedTarget;
+          break;
         }
+        // A ref inside a deep-merged sibling can inherit overrides. Following
+        // just the literal ref would silently drop the other side of the merge.
+        if (!$Ref.is$Ref(value) || (inSibling && preservedRefs.has(value)) || followed?.has(value)) {
+          return undefined;
+        }
+        limits.check();
+        followed ??= new Set();
+        followed.add(value);
 
-        segments = [...targetSegments, ...segments.slice(i)];
-        followedRef = true;
-        break;
+        if (!targets.has(value)) {
+          // A target path may itself pass through this ref. Mark it pending
+          // so an expanding cycle stops without recursing indefinitely.
+          targets.set(value, undefined);
+          targets.set(value, resolve(root, value.$ref));
+        } else {
+          lookup.add(1);
+        }
+        const target = targets.get(value);
+        if (!target) {
+          return undefined;
+        }
+        ({ value, path, inSibling } = target);
       }
-
-      current = current[seg];
     }
-
-    if (!followedRef) {
-      return segments;
-    }
+    path ??= /[%~]/.test(ref) ? Pointer.join("#", tokens) : ref;
+    return { value, path, inSibling };
   }
+
+  return (root: object, ref: string) => {
+    lookup.reset();
+    return resolve(root, ref)?.path ?? ref;
+  };
 }
 
 /** Keep an imported identifier relative when it can be expressed from its new parent. */
@@ -1269,7 +1382,7 @@ function relocatedId(parent: string, target: string) {
 }
 
 function isInternalPointer(path: string): boolean {
-  return path[0] === "#" && url.safeDecodeURIComponent(path.substring(1)).startsWith("/");
+  return path[0] === "#" && (path[1] === "/" || url.safeDecodeURIComponent(path.substring(1)).startsWith("/"));
 }
 
 /**
@@ -1317,7 +1430,7 @@ function referenceToResource(entry: InventoryEntry): string {
   return entry.hash === "#" ? resourceReference : resourceReference + entry.hash;
 }
 
-function hasSchemaIdentifier(value: unknown, legacyIdScope: LegacyIdScope = false): boolean {
+function hasSchemaIdentifier(value: unknown, legacyIdScope: LegacyIdScope): boolean {
   return getSchemaId(value, legacyIdScope) !== undefined;
 }
 
@@ -1345,7 +1458,7 @@ function createObjectLookup(root: unknown) {
 
   const objects = visit(root);
   return (target: unknown) => {
-    if (!target || typeof target !== "object") {
+    if (!isObject(target)) {
       return false;
     }
     if (seen.has(target)) {

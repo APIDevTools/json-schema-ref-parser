@@ -1,8 +1,6 @@
-import { getHash, isFileSystemPath, stripHash, toFileSystemPath } from "./url.js";
-import type $RefParser from "../index.js";
-import type { ParserOptions } from "../index.js";
-import type { JSONSchema } from "../index.js";
-import type $Ref from "../ref.js";
+import { safeDecodeURI, getHash, isFileSystemPath, stripHash, toFileSystemPath } from "./url.js";
+import type { default as $RefParser, JSONSchema, ParserOptions } from "../index.js";
+import type { $RefError } from "../ref.js";
 
 export type JSONParserErrorType =
   | "EUNKNOWN"
@@ -14,8 +12,7 @@ export type JSONParserErrorType =
   | "EMISSINGPOINTER"
   | "EINVALIDPOINTER";
 const nonJsonTypes = ["function", "symbol", "undefined"];
-const protectedProps = ["constructor", "prototype", "__proto__"];
-const objectPrototype = Object.prototype;
+const omittedKeys = ["name", "message", "constructor", "prototype", "__proto__"];
 
 type SerializedError = Pick<Error, "name" | "message" | "stack" | "cause"> & Record<string, unknown>;
 
@@ -23,47 +20,31 @@ type SerializedError = Pick<Error, "name" | "message" | "stack" | "cause"> & Rec
  * Custom JSON serializer for Error objects.
  * Returns all built-in error properties, as well as extended properties.
  */
-export function toJSON(this: Error): SerializedError {
+function toJSON(this: Error): SerializedError {
   const pojo: SerializedError = { name: this.name, message: this.message };
 
-  for (const key of getDeepKeys(this, ["name", "message"])) {
-    if (typeof key === "string") {
-      const value: unknown = Reflect.get(this, key);
-      const type = typeof value;
+  // Include non-enumerable and inherited error fields, reading each key once.
+  const keys = new Set(Object.getOwnPropertyNames(this));
+  for (let obj = Reflect.getPrototypeOf(this); obj && obj !== Object.prototype; obj = Reflect.getPrototypeOf(obj)) {
+    for (const key of Object.getOwnPropertyNames(obj)) {
+      keys.add(key);
+    }
+  }
 
-      if (!nonJsonTypes.includes(type)) {
-        pojo[key] = value;
-      }
+  for (const key of omittedKeys) {
+    keys.delete(key);
+  }
+
+  for (const key of keys) {
+    const value: unknown = Reflect.get(this, key);
+    if (!nonJsonTypes.includes(typeof value)) {
+      pojo[key] = value;
     }
   }
 
   return pojo;
 }
 
-/**
- * Returns own, inherited, enumerable, non-enumerable, string, and symbol keys of `obj`.
- * Does NOT return members of the base Object prototype, or the specified omitted keys.
- */
-export function getDeepKeys(obj: object, omit: Array<string | symbol> = []): Set<string | symbol> {
-  let keys: Array<string | symbol> = [];
-
-  // Crawl the prototype chain, finding all the string and symbol keys
-  let current: object | null = obj;
-  while (current && current !== objectPrototype) {
-    keys = keys.concat(Reflect.ownKeys(current));
-    current = Reflect.getPrototypeOf(current);
-  }
-
-  // De-duplicate the list of keys
-  const uniqueKeys = new Set(keys);
-
-  // Remove any omitted keys
-  for (const key of omit.concat(protectedProps)) {
-    uniqueKeys.delete(key);
-  }
-
-  return uniqueKeys;
-}
 export class JSONParserError extends Error {
   public readonly name: string;
   public readonly message: string;
@@ -83,7 +64,42 @@ export class JSONParserError extends Error {
   toJSON = toJSON.bind(this);
 
   get footprint() {
-    return `${this.path}+${this.source}+${this.code}+${this.message}`;
+    // Keep ["a,b"] distinct from ["a", "b"], and delimiters in sources or messages unambiguous.
+    return JSON.stringify([this.path, this.source, this.code, this.message]);
+  }
+}
+
+/**
+ * Keep error equality exact even for long, shared path prefixes. Some engines
+ * hash very long strings by length alone. Index those strings a piece at a time.
+ */
+interface FootprintNode {
+  endings?: Set<string>;
+  prefixes?: Map<string, FootprintNode>;
+}
+
+export class ErrorFootprints {
+  private readonly root: FootprintNode = {};
+
+  add(footprint: string): boolean {
+    let node = this.root;
+    const size = 8192;
+    let offset = 0;
+    while (footprint.length - offset > size) {
+      const part = footprint.slice(offset, offset + size);
+      const prefixes = (node.prefixes ??= new Map<string, FootprintNode>());
+      let next = prefixes.get(part);
+      if (!next) {
+        next = {};
+        prefixes.set(part, next);
+      }
+      node = next;
+      offset += size;
+    }
+    const endings = (node.endings ??= new Set<string>());
+    const count = endings.size;
+    endings.add(footprint.slice(offset));
+    return endings.size !== count;
   }
 }
 
@@ -92,14 +108,7 @@ function formatSource(path: string) {
     return toFileSystemPath(path);
   }
 
-  // Keep URLs readable without changing separators or decoding reserved
-  // characters such as %23 into fragment delimiters.
-  try {
-    return decodeURI(path);
-  } catch {
-    // A malformed escape must not mask the original parser errors.
-    return path;
-  }
+  return safeDecodeURI(path);
 }
 
 export class JSONParserErrorGroup<
@@ -117,28 +126,29 @@ export class JSONParserErrorGroup<
     this.files = parser;
     this.name = "JSONParserErrorGroup";
     const source = formatSource(parser.$refs._getRoot().path);
-    this.message = `${this.errors.length} error${this.errors.length > 1 ? "s" : ""} occurred while reading '${source}'`;
+    const count = this.errors.length;
+    this.message = `${count} error${count > 1 ? "s" : ""} occurred while reading '${source}'`;
   }
   toJSON = toJSON.bind(this);
 
   static getParserErrors<S extends object = JSONSchema, O extends ParserOptions<S> = ParserOptions<S>>(
     parser: $RefParser<S, O>,
   ) {
-    const errors: $Ref<S, O>["errors"] = [];
-    const footprints = new Set<string>();
-
-    const refs = [...Object.values(parser.$refs._$refs), ...Object.values(parser.$refs._aliases)];
-    for (const $ref of refs) {
-      if ($ref.errors) {
-        for (const error of $ref.errors) {
-          if (!footprints.has(error.footprint)) {
-            footprints.add(error.footprint);
+    const errors: $RefError[] = [];
+    let footprints: ErrorFootprints | undefined;
+    for (const documents of [parser.$refs._$refs, parser.$refs._aliases]) {
+      for (const path in documents) {
+        if (!Object.hasOwn(documents, path)) {
+          continue;
+        }
+        for (const error of documents[path].errors) {
+          footprints ??= new ErrorFootprints();
+          if (footprints.add(error.footprint)) {
             errors.push(error);
           }
         }
       }
     }
-
     return errors;
   }
 
@@ -226,13 +236,17 @@ export class InvalidPointerError extends JSONParserError {
 }
 
 export function getErrorMessage(err: unknown): string | undefined {
-  return typeof err === "object" && err !== null && "message" in err && typeof err.message === "string"
-    ? err.message
-    : undefined;
+  const message = err && typeof err === "object" && "message" in err ? err.message : undefined;
+  return typeof message === "string" ? message : undefined;
 }
 
 export function isHandledError(err: unknown): err is JSONParserError | JSONParserErrorGroup {
   return err instanceof JSONParserError || err instanceof JSONParserErrorGroup;
+}
+
+/** An expired operation cannot continue collecting ordinary parser errors. */
+export function isRecoverableError(err: unknown): err is JSONParserError | JSONParserErrorGroup {
+  return isHandledError(err) && !(err instanceof TimeoutError);
 }
 
 export function normalizeError<T extends JSONParserError>(err: T): T {

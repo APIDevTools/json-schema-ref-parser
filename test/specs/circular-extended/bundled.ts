@@ -1,19 +1,5 @@
-const pet = {
-  title: "pet",
-  type: "object",
-  properties: {
-    age: {
-      type: "number",
-    },
-    name: {
-      type: "string",
-    },
-    species: {
-      type: "string",
-      enum: ["cat", "dog", "bird", "fish"],
-    },
-  },
-};
+import { pet } from "../circular/parsed.js";
+import { description, selfDescription } from "./parsed.js";
 
 const bundledSchema = {
   self: {
@@ -21,8 +7,7 @@ const bundledSchema = {
       thing: {
         title: "thing",
         $ref: "#/definitions/thing",
-        description:
-          "This JSON Reference has additional properties (other than $ref). Normally, this creates a new type that extends the referenced type, but since this reference points to ITSELF, it doesn't do that.\n",
+        description: selfDescription,
       },
     },
   },
@@ -36,13 +21,11 @@ const bundledSchema = {
         properties: {
           spouse: {
             $ref: "#/definitions/person",
-            description:
-              'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "person".\n',
+            description: description("person"),
           },
           pet: {
             $ref: "#/definitions/pet",
-            description:
-              'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "pet".\n',
+            description: description("pet"),
           },
           name: {
             type: "string",
@@ -64,8 +47,7 @@ const bundledSchema = {
           children: {
             items: {
               $ref: "#/definitions/child",
-              description:
-                'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "child".\n',
+              description: description("child"),
             },
             type: "array",
           },
@@ -77,15 +59,13 @@ const bundledSchema = {
           parents: {
             items: {
               $ref: "#/definitions/parent",
-              description:
-                'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "parent".\n',
+              description: description("parent"),
             },
             type: "array",
           },
           pet: {
             $ref: "#/definitions/pet",
-            description:
-              'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "pet".\n',
+            description: description("pet"),
           },
           name: {
             type: "string",
@@ -107,8 +87,7 @@ const bundledSchema = {
           },
           child: {
             $ref: "#/definitions/child",
-            description:
-              'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "child".\n',
+            description: description("child"),
           },
         },
       },
@@ -117,8 +96,7 @@ const bundledSchema = {
         properties: {
           pet: {
             $ref: "#/definitions/pet",
-            description:
-              'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "pet".\n',
+            description: description("pet"),
           },
           name: {
             type: "string",
@@ -126,8 +104,7 @@ const bundledSchema = {
           children: {
             items: {
               $ref: "#/definitions/child",
-              description:
-                'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "child".\n',
+              description: description("child"),
             },
             type: "array",
             description: "children",

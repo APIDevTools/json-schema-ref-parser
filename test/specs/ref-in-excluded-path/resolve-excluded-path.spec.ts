@@ -1,6 +1,5 @@
 import { assert, describe, expect, it } from "vitest";
-import $RefParser from "../../../lib/index.js";
-import type { FileInfo, ParserOptions } from "../../../lib/index.js";
+import $RefParser, { type FileInfo, type ParserOptions } from "../../../lib/index.js";
 
 type DocumentMap = Record<string, object>;
 

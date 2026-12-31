@@ -11,9 +11,6 @@ import path from "../../utils/path.js";
  * Each test references the original issue number and validates the fix.
  */
 describe("Historical GitHub Issues", () => {
-  // ============================================================================
-  // Circular Reference Issues
-  // ============================================================================
   describe("Circular References", () => {
     it("Issue #37: dereference() should handle self-referencing $ref", async () => {
       const schema = {
@@ -236,9 +233,6 @@ describe("Historical GitHub Issues", () => {
     });
   });
 
-  // ============================================================================
-  // Root-level $ref Issues
-  // ============================================================================
   describe("Root-level $ref", () => {
     it("Issue #172: dereference should work when root object has $ref", async () => {
       const schema = {
@@ -419,9 +413,6 @@ describe("Historical GitHub Issues", () => {
     });
   });
 
-  // ============================================================================
-  // Null Reference Issues
-  // ============================================================================
   describe("Null Values", () => {
     it("Issue #310: references to null values should resolve successfully", async () => {
       const schema = {
@@ -439,9 +430,6 @@ describe("Historical GitHub Issues", () => {
     });
   });
 
-  // ============================================================================
-  // Bundle Operation Issues
-  // ============================================================================
   describe("Bundle", () => {
     it("Issue #15: bundle should create valid internal $ref paths", async () => {
       const parser = new $RefParser<Pick<typeof foo, "properties">>();
@@ -507,9 +495,6 @@ describe("Historical GitHub Issues", () => {
     });
   });
 
-  // ============================================================================
-  // Dereference Operation Issues
-  // ============================================================================
   describe("Dereference", () => {
     it("Issue #365: sibling properties alongside $ref should be preserved with preservedProperties", async () => {
       const schema = {
@@ -638,9 +623,6 @@ describe("Historical GitHub Issues", () => {
     });
   });
 
-  // ============================================================================
-  // JSON Pointer Issues
-  // ============================================================================
   describe("JSON Pointer", () => {
     it("Issue #81: $refs.get should work with JSON Pointer paths", async () => {
       const schema = { a: 7, b: "hello" };
@@ -743,9 +725,6 @@ describe("Historical GitHub Issues", () => {
     });
   });
 
-  // ============================================================================
-  // External Reference Issues
-  // ============================================================================
   describe("External References", () => {
     it("Issue #200: chained external $ref paths should resolve relative to their containing file", async () => {
       const parser = new $RefParser<{
@@ -773,9 +752,6 @@ describe("Historical GitHub Issues", () => {
     });
   });
 
-  // ============================================================================
-  // $id and URI Issues
-  // ============================================================================
   describe("$id and URI handling", () => {
     it("Issue #136: standard JSON Pointer $ref to definitions should work", async () => {
       // Note: $id with anchor syntax (#address) and $ref: "#address" is not standard
@@ -809,9 +785,6 @@ describe("Historical GitHub Issues", () => {
     });
   });
 
-  // ============================================================================
-  // Error Handling Issues
-  // ============================================================================
   describe("Error Handling", () => {
     it("Issue #85: resolver errors should not be silently swallowed", async () => {
       const parser = new $RefParser();
@@ -837,9 +810,6 @@ describe("Historical GitHub Issues", () => {
     });
   });
 
-  // ============================================================================
-  // Bundled/Embedded Schema Issues
-  // ============================================================================
   describe("Bundled and Embedded Schemas", () => {
     it("Issue #376: bundled schema with $id references should resolve", async () => {
       const schema = {
@@ -902,9 +872,6 @@ describe("Historical GitHub Issues", () => {
     });
   });
 
-  // ============================================================================
-  // OpenAPI-specific Issues
-  // ============================================================================
   describe("OpenAPI patterns", () => {
     it("Issue #243: URI-encoded path segments in $ref should resolve correctly", async () => {
       const schema = {
@@ -1040,9 +1007,6 @@ describe("Historical GitHub Issues", () => {
     });
   });
 
-  // ============================================================================
-  // Custom Resolver/Parser Issues
-  // ============================================================================
   describe("Custom Resolvers", () => {
     it("Issue #49: custom resolver should preserve URL casing", async () => {
       const schema = {
@@ -1102,9 +1066,6 @@ describe("Historical GitHub Issues", () => {
     });
   });
 
-  // ============================================================================
-  // Miscellaneous Issues
-  // ============================================================================
   describe("Miscellaneous", () => {
     it("Issue #24: references through other references should be fully resolved", async () => {
       const schema = {

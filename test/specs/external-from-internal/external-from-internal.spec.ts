@@ -1,12 +1,10 @@
-import { describe, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 import helper from "../../utils/helper.js";
 import path from "../../utils/path.js";
 import parsedSchema from "./parsed.js";
 import dereferencedSchema from "./dereferenced.js";
 import bundledSchema from "./bundled.js";
-
-import { expect } from "vitest";
 
 /**
  * This test is from PR #62
@@ -92,7 +90,6 @@ describe("Schema with two external refs to the same value and internal ref befor
       .to.equal(schema.internal4.test)
       .to.equal(schema.external1.test)
       .to.equal(schema.external2.test);
-    // The "circular" flag should NOT be set
     expect(parser.$refs.circular).to.equal(false);
   });
 

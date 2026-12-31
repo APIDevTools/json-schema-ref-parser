@@ -2,6 +2,31 @@ import { describe, expect, it } from "vitest";
 import $RefParser from "../../../lib/index.js";
 
 describe("Compound schema documents", () => {
+  it("uses the nested dialect once per pointer lookup", async () => {
+    let reads = 0;
+    const nested = {
+      get $schema() {
+        reads++;
+        return "http://json-schema.org/draft-04/schema#";
+      },
+      id: "child.json",
+      target: { type: "number" },
+      use: { $ref: "#/target" },
+    };
+    const parser = new $RefParser();
+    await parser.parse(
+      "mem://example/schema.json",
+      {
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        nested,
+      },
+      {},
+    );
+    reads = 0;
+    expect(parser.$refs.get("#/nested/use")).toBe(nested.target);
+    expect(reads).toBe(1);
+  });
+
   it("preserves references to embedded schema resources when bundling (issue #422)", async () => {
     const schema = {
       $id: "https://example.com/schemas/customer",

@@ -2,39 +2,22 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Run Mocha tests",
+      "name": "Debug current Vitest file",
       "type": "node",
       "request": "launch",
-      "program": "${workspaceRoot}/node_modules/mocha/bin/_mocha",
-      "stopOnEntry": false,
-      "args": ["--timeout=600000"],
-      "cwd": "${workspaceRoot}",
-      "preLaunchTask": null,
-      "runtimeExecutable": null,
-      "runtimeArgs": ["--nolazy"],
-      "env": {
-        "NODE_ENV": "development"
-      },
-      "console": "internalConsole",
-      "sourceMaps": false
+      "program": "${workspaceFolder}/node_modules/vitest/vitest.mjs",
+      "args": ["run", "--no-file-parallelism", "${file}"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
     },
     {
-      "name": "Run TypeScript tests",
+      "name": "Debug Node tests",
       "type": "node",
       "request": "launch",
-      "program": "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js",
-      "stopOnEntry": false,
-      "args": ["run", "test:typescript"],
-      "cwd": "${workspaceRoot}",
-      "preLaunchTask": null,
-      "runtimeExecutable": null,
-      "runtimeArgs": ["--nolazy"],
-      "env": {
-        "NODE_ENV": "development"
-      },
-      "console": "internalConsole",
-      "outputCapture": "std",
-      "sourceMaps": false
+      "program": "${workspaceFolder}/node_modules/vitest/vitest.mjs",
+      "args": ["run", "--no-file-parallelism"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal"
     }
   ]
 }

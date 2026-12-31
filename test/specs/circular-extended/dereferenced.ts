@@ -1,19 +1,5 @@
-const pet = {
-  title: "pet",
-  type: "object",
-  properties: {
-    age: {
-      type: "number",
-    },
-    name: {
-      type: "string",
-    },
-    species: {
-      type: "string",
-      enum: ["cat", "dog", "bird", "fish"],
-    },
-  },
-};
+import { pet } from "../circular/parsed.js";
+import parsed, { description, selfDescription } from "./parsed.js";
 
 interface ExtendedSchema<Properties> {
   title: string;
@@ -50,8 +36,7 @@ const dereferencedSchema = {
       thing: {
         title: "thing",
         $ref: "#/definitions/thing",
-        description:
-          "This JSON Reference has additional properties (other than $ref). Normally, this creates a new type that extends the referenced type, but since this reference points to ITSELF, it doesn't do that.\n",
+        description: selfDescription,
       },
     },
   },
@@ -66,13 +51,11 @@ const dereferencedSchema = {
           properties: {
             spouse: {
               title: "person",
-              description:
-                'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "person".\n',
+              description: description("person"),
               properties: null as PersonProperties | null,
             },
             pet: {
-              description:
-                'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "pet".\n',
+              description: description("pet"),
               ...pet,
             },
             name: {
@@ -84,14 +67,7 @@ const dereferencedSchema = {
       },
     },
 
-    ignoreCircular$Refs: {
-      definitions: {
-        person: {
-          $ref: "definitions/person-with-spouse.yaml",
-        },
-        pet,
-      },
-    },
+    ignoreCircular$Refs: { definitions: { ...parsed.ancestor.definitions, pet } },
   },
 
   indirect: {
@@ -106,8 +82,7 @@ const dereferencedSchema = {
             children: {
               items: {
                 title: "child",
-                description:
-                  'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "child".\n',
+                description: description("child"),
                 properties: null as ChildProperties | null,
               },
               type: "array",
@@ -120,15 +95,13 @@ const dereferencedSchema = {
             parents: {
               items: {
                 title: "parent",
-                description:
-                  'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "parent".\n',
+                description: description("parent"),
                 properties: null as ParentProperties | null,
               },
               type: "array",
             },
             pet: {
-              description:
-                'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "pet".\n',
+              description: description("pet"),
               ...pet,
             },
             name: {
@@ -140,17 +113,7 @@ const dereferencedSchema = {
       },
     },
 
-    ignoreCircular$Refs: {
-      definitions: {
-        parent: {
-          $ref: "definitions/parent-with-children.yaml",
-        },
-        child: {
-          $ref: "definitions/child-with-parents.yaml",
-        },
-        pet,
-      },
-    },
+    ignoreCircular$Refs: { definitions: { ...parsed.indirect.definitions, pet } },
   },
 
   indirectAncestor: {
@@ -164,8 +127,7 @@ const dereferencedSchema = {
               type: "string",
             },
             child: {
-              description:
-                'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "child".\n',
+              description: description("child"),
               title: "child",
               properties: null as RecursiveChildProperties | null,
             },
@@ -175,8 +137,7 @@ const dereferencedSchema = {
           title: "child",
           properties: {
             pet: {
-              description:
-                'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "pet".\n',
+              description: description("pet"),
               ...pet,
             },
             name: {
@@ -184,8 +145,7 @@ const dereferencedSchema = {
             },
             children: {
               items: {
-                description:
-                  'This JSON Reference has additional properties (other than $ref). This creates a new type that extends "child".\n',
+                description: description("child"),
                 title: "child",
                 properties: null as RecursiveChildProperties | null,
               },
@@ -197,17 +157,7 @@ const dereferencedSchema = {
       },
     },
 
-    ignoreCircular$Refs: {
-      definitions: {
-        pet,
-        parent: {
-          $ref: "definitions/parent-with-child.yaml",
-        },
-        child: {
-          $ref: "definitions/child-with-children.yaml",
-        },
-      },
-    },
+    ignoreCircular$Refs: { definitions: { ...parsed.indirectAncestor.definitions, pet } },
   },
 };
 

@@ -23,7 +23,7 @@ export default {
 
   text: "",
 
-  binary: { type: "Buffer", data: [] },
+  binary: Buffer.alloc(0),
 
   unknown: undefined,
 };

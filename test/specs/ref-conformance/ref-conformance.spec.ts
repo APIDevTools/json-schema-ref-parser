@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { FileInfo } from "../../../lib/index.js";
-import $RefParser from "../../../lib/index.js";
+import $RefParser, { type FileInfo } from "../../../lib/index.js";
 import type { DereferencedFixture } from "../../utils/dereferenced-fixture.js";
 
 const isBrowser = typeof window !== "undefined";
