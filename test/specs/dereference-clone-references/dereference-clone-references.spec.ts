@@ -8,6 +8,31 @@ interface SharedSchema {
 }
 
 describe("dereference.cloneReferences (issue #349)", () => {
+  it.each(["default", "clone", "matcher"] as const)("handles a root reference in %s mode", async (mode) => {
+    const target = { properties: { item: { type: "string" } } };
+    const parser = new $RefParser<typeof target>();
+    const result = await parser.dereference(
+      "memory://schemas/root.json",
+      { $ref: "target.json" },
+      {
+        resolve: { memory: { canRead: /^memory:/, read: () => target } },
+        dereference: {
+          cloneReferences: mode !== "default",
+          ...(mode === "matcher" && { excludedPathMatcher: () => false }),
+        },
+      },
+    );
+
+    expect(result).toEqual(target);
+    if (mode === "default") {
+      expect(result).toBe(target);
+    } else {
+      expect(result).not.toBe(target);
+      result.properties.item.type = "number";
+      expect(target.properties.item.type).toBe("string");
+    }
+  });
+
   it("preserves circular targets that were already visited before the reference", async () => {
     interface Target {
       properties: { self: Target };
