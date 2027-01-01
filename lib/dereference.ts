@@ -117,8 +117,20 @@ function dereference<S extends object = JSONSchema, O extends ParserOptions<S> =
       replaceReference(change.parent, change.key, change.value, derefOptions);
     }
   }
+  // A root reference has no parent property to clone. The path-matcher
+  // traversal already clones its resolved occurrences in dereference$Ref.
+  let value = dereferenced.value;
+  if (
+    derefOptions.cloneReferences &&
+    !traversal.pending &&
+    !dereferenced.circular &&
+    value !== parser.schema &&
+    isObject(value)
+  ) {
+    value = cloneWithReplacements(value, [], derefOptions, traversal.clones);
+  }
   parser.$refs.circular = dereferenced.circular;
-  parser.schema = isScalar(dereferenced.value) ? dereferenced.value : schemaObject<S>(dereferenced.value);
+  parser.schema = isScalar(value) ? value : schemaObject<S>(value);
 }
 
 function countVisit(traversal: Traversal, value: object, properties: number, state: number) {
